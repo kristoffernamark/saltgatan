@@ -10,7 +10,7 @@ export type SaltData = FeatureCollection<LineString, SaltProps> & { metadata?: {
 
 export type Picked =
   | { kind: "salt"; name: string | null; props: SaltProps; feature: Feature<LineString, SaltProps> }
-  | { kind: "street"; name: string; nearest: { d: number; at: Position; feature: Feature<LineString, SaltProps> } | null; geometry: Feature["geometry"] };
+  | { kind: "street"; name: string; no?: string; nearest: { d: number; at: Position; feature: Feature<LineString, SaltProps> } | null; geometry: Feature["geometry"] };
 
 const CATS: Cat[] = ["both", "walk", "bike"];
 const SALT_LAYERS = ["salt-casing", "salt-walk", "salt-bike", "salt-both-walk", "salt-both-bike"] as const;
@@ -86,6 +86,9 @@ export class MapController {
         paint: { "icon-opacity": 0 },
       });
     }
+    // A marker for a searched address
+    m.addSource("pin", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    m.addLayer({ id: "pin", type: "circle", source: "pin", paint: { "circle-radius": 7, "circle-color": "#f3f3ef", "circle-stroke-color": "#0b1015", "circle-stroke-width": 3 } });
     m.addLayer({ id: "me-halo", type: "circle", source: "me", paint: { "circle-radius": 14, "circle-color": C.bike, "circle-opacity": 0.2 } });
     m.addLayer({ id: "me", type: "circle", source: "me", paint: { "circle-radius": 6, "circle-color": C.bike, "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 } });
     this.applyOpacity();
@@ -192,6 +195,12 @@ export class MapController {
   flyTo(lng: number, lat: number, zoom = 16.5) {
     this.map.flyTo({ center: [lng, lat], zoom, duration: reduceMotion() ? 0 : 900 });
     return new Promise<void>((resolve) => this.map.once("moveend", () => resolve()));
+  }
+
+  setPin(at: [number, number] | null) {
+    (this.map.getSource("pin") as maplibregl.GeoJSONSource | undefined)?.setData(
+      at ? { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: at } } : { type: "FeatureCollection", features: [] },
+    );
   }
 
   setMe(lng: number, lat: number) {

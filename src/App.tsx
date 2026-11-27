@@ -56,7 +56,7 @@ export default function App() {
   }, [data]);
 
   const flash = useCallback((msg: string) => { setToast(msg); setTimeout(() => setToast(null), 3500); }, []);
-  const closeCard = () => { setPicked(null); ctl.current?.highlight(null); };
+  const closeCard = () => { setPicked(null); ctl.current?.highlight(null); ctl.current?.setPin(null); };
   const openAbout = (open: boolean) => { setAbout(open); if (open) closeCard(); setPopOpen(false); };
 
   const locate = () => {
@@ -108,7 +108,19 @@ export default function App() {
       <SearchBar
         onBrand={() => openAbout(!about)} about={about}
         weather={weather} popOpen={popOpen} setPopOpen={setPopOpen}
-        onChoose={async (h) => { setPopOpen(false); await ctl.current?.flyTo(h.lng, h.lat); ctl.current?.pickCenter(h.name); }}
+        onChoose={async (h) => {
+          setPopOpen(false);
+          const c = ctl.current; if (!c) return;
+          c.setPin(null);
+          await c.flyTo(h.lng, h.lat, h.housenumber ? 17 : 16.5);
+          if (!h.housenumber) { c.pickCenter(h.name); return; }
+          // An address: show its sign with the house number, and the salted path nearest the door
+          c.setPin([h.lng, h.lat]);
+          const nearest = c.index?.nearest(h.lng, h.lat) ?? null;
+          c.highlight(nearest && nearest.d < 400 ? nearest.feature.geometry : null);
+          setAbout(false);
+          setPicked({ kind: "street", name: h.street, no: h.housenumber, nearest, geometry: { type: "Point", coordinates: [h.lng, h.lat] } });
+        }}
         nearestOf={(lng, lat) => { const n = ctl.current?.index?.nearest(lng, lat); return n ? { d: n.d, cat: n.feature.properties.cat } : null; }}
       />
 
@@ -248,16 +260,26 @@ function StreetCard({ p, cold, onClose, onNearest }: { p: Picked; cold: boolean;
       </section>
     );
   }
+  // An address counts as salted outside when a salted path passes within a building's depth of it
+  const salted = !!p.no && !!p.nearest && p.nearest.d < 35;
   return (
     <section className="sheet card plates" id="card" aria-live="polite" aria-labelledby="cardName">
       <div className="card-head">
-        <Plate id="cardName" name={p.name} kv={<span>Inte saltad</span>} />
+        <Plate id="cardName" name={p.name} kv={<span>{p.no ? (salted ? "Saltat utanför" : "Inte saltat utanför") : "Inte saltad"}</span>} no={p.no} />
         <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
       </div>
-      <p className="cstatus">
-        Saltas inte och kan vara isig.{" "}
-        {p.nearest && (<>Närmaste saltade stråk ligger {fmtDist(p.nearest.d)} bort. <button className="link" type="button" onClick={() => onNearest(p)}>Visa det</button></>)}
-      </p>
+      {salted ? (
+        <p className={`cstatus${cold ? " warn" : ""}`}>
+          En saltad {CAT_NAME[p.nearest!.feature.properties.cat].toLowerCase()} går förbi, {fmtDist(p.nearest!.d)} från adressen.
+          {cold ? " Men det är för kallt för att saltet ska verka just nu." : ""}{" "}
+          <button className="link" type="button" onClick={() => onNearest(p)}>Visa stråket</button>
+        </p>
+      ) : (
+        <p className="cstatus">
+          {p.no ? "Gatan utanför saltas inte och kan vara isig." : "Saltas inte och kan vara isig."}{" "}
+          {p.nearest && (<>Närmaste saltade stråk ligger {fmtDist(p.nearest.d)} bort. <button className="link" type="button" onClick={() => onNearest(p)}>Visa det</button></>)}
+        </p>
+      )}
     </section>
   );
 }
