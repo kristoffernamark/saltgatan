@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="sv">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Saltgatan</title>
+    <meta name="description" content="Karta över Stockholms sopsaltade gång- och cykelbanor, så att du hittar isfria stråk i vinter." />
+    <meta name="theme-color" content="#11161b" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Saltgatan" />
+    <meta property="og:title" content="Saltgatan" />
+    <meta property="og:description" content="Se vilka gång- och cykelbanor Stockholm sopsaltar i vinter." />
+    <link rel="preload" href="/data/salt.geojson" as="fetch" crossorigin />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

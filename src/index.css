@@ -1,0 +1,179 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+/* Saltgatan design tokens and components, ported from the Skylt prototype. */
+
+/* Saltgatan: Stockholm street-sign language. Always dark, yellow = walking, light blue = cycling, both side by side = shared path. Map first: one search plate on top, one key row at the bottom. */
+:root{
+  --ink:#f1f3f5; --ink-2:#b9c0c7; --ink-3:#8e969e; --line:#2a3138; --line-2:#3a434c; --surface:#151b21; --surface-2:#1f272f; --focus:#ffd23f; --walk:#ffd23f; --walk-ink:#ffd23f; --walk-soft:#3a3214; --bike:#3db8ff; --bike-ink:#7dd0ff; --bike-soft:#11314a; --badge-ink:#0b1015; --ok:#7fc08f; --warn:#ffb347; --warn-bg:#33240f; --shadow:0 1px 2px rgba(0,0,0,.5),0 8px 24px rgba(0,0,0,.5); --m-land:#11161b; --m-water:#0a2131; --m-water-ink:#6a98b8; --m-park:#13201a; --m-street:#262e36; --m-casing:#11161b; --m-path:#4d5660; --m-contour:#f1f3f5; --m-halo:#11161b; --m-label:#c8ced4; --salt-casing:#0b1015;
+  --f-ui:"Barlow",system-ui,sans-serif; --f-map:"Barlow Condensed","Arial Narrow",sans-serif;
+  --gl:max(16px,env(safe-area-inset-left,0px)); --gr:max(16px,env(safe-area-inset-right,0px)); --ease:cubic-bezier(.2,0,0,1);
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--m-land);color:var(--ink);font:400 15px/1.45 var(--f-ui);-webkit-font-smoothing:antialiased;overflow:hidden}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.num{font-variant-numeric:tabular-nums}
+.app{position:relative;height:100%;overflow:hidden}
+#map{position:absolute;inset:0;width:100%;height:100%}
+
+.sheet{position:absolute;background:var(--surface);border-radius:14px;box-shadow:var(--shadow)}
+.icon-btn{width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:10px;background:none;cursor:pointer;color:var(--ink);flex:none;padding:0}
+.icon-btn:hover{background:var(--surface-2)}
+.eyebrow{font:600 12px/16px var(--f-ui);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);margin:0}
+.link{background:none;border:0;padding:4px 6px;margin:-4px -6px;border-radius:6px;color:var(--ink-2);font-size:14px;font-weight:500;cursor:pointer;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line-2)}
+.link:hover{color:var(--ink);text-decoration-color:currentColor}
+
+
+/* Search: the one control at the top */
+.search{top:calc(12px + env(safe-area-inset-top,0px));left:var(--gl);width:min(420px,calc(100% - 32px));height:48px;display:flex;align-items:center;gap:10px;padding:0 6px 0 14px;z-index:4;border-radius:24px}
+.search:focus-within{box-shadow:var(--shadow),0 0 0 2px var(--ink)}
+.brand{font:700 16px/1 var(--f-ui);letter-spacing:-.02em;white-space:nowrap;padding-right:10px;border-right:1px solid var(--line)}
+.search .mag{color:var(--ink-3);flex:none}
+#q{flex:1;min-width:0;height:44px;border:0;background:none;font-size:16px;padding:0}
+#q::placeholder{color:var(--ink-3)}
+#q:focus{outline:none}
+#results{position:absolute;left:0;right:0;top:calc(100% + 8px);margin:0;padding:6px;list-style:none;background:var(--surface);border-radius:14px;box-shadow:var(--shadow);max-height:320px;overflow:auto}
+#results li{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;cursor:pointer}
+#results li[aria-selected="true"],#results li:hover{background:var(--surface-2)}
+#results .r-name{flex:1;min-width:0}
+#results .r-tag{font-size:13px;color:var(--ink-3)}
+#results .empty{cursor:default;color:var(--ink-2);font-size:14px}
+
+/* Key: one row, doubles as a filter */
+.key{left:var(--gl);bottom:calc(16px + env(safe-area-inset-bottom,0px));padding:6px;display:grid;gap:4px;z-index:3;border-radius:16px}
+.krow{display:flex;gap:4px}
+.kbtn{display:flex;align-items:center;gap:8px;height:44px;padding:0 12px 0 8px;border:0;border-radius:11px;background:none;cursor:pointer;font-weight:600;font-size:14px;white-space:nowrap}
+.kbtn:hover{background:var(--surface-2)}
+.kbtn svg{flex:none}
+.kbtn[aria-pressed="true"]{background:var(--surface-2);box-shadow:inset 0 0 0 2px var(--ink)}
+.key.locked .kbtn[aria-pressed="false"]{opacity:.45}
+.kbtn .short{display:none}
+.khint{margin:0;padding:0 10px 4px;font-size:12px;color:var(--ink-3)}
+
+/* Street card */
+.card{top:calc(12px + 48px + 10px + env(safe-area-inset-top,0px));left:var(--gl);width:320px;padding:14px 8px 14px 16px;display:grid;gap:8px;z-index:3}
+.card-head{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.card h2{margin:0;font:700 20px/1.2 var(--f-ui);letter-spacing:-.02em;padding-top:2px}
+.card-head .icon-btn{margin:0}
+.tag{display:inline-flex;align-items:center;gap:8px;padding:3px 10px 3px 3px;border-radius:999px;font-weight:600;font-size:14px;width:max-content;max-width:100%}
+.tag-both{background:linear-gradient(90deg,var(--walk-soft),var(--bike-soft))}
+.tag-walk{background:var(--walk-soft);color:var(--walk-ink)}
+.tag-bike{background:var(--bike-soft);color:var(--bike-ink)}
+.tag-none{background:var(--surface-2);color:var(--ink-2);padding-left:10px}
+.cstatus{margin:0;font-size:14px;color:var(--ink-2);padding-right:8px}
+.cstatus.warn{color:var(--warn)}
+
+.controls{position:absolute;right:var(--gr);bottom:calc(16px + env(safe-area-inset-bottom,0px));display:grid;gap:8px}
+.grp{display:grid;background:var(--surface);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.grp .icon-btn{border-radius:0}
+.grp .icon-btn + .icon-btn{border-top:1px solid var(--line)}
+.scalebox{position:absolute;right:calc(var(--gr) + 56px);bottom:calc(18px + env(safe-area-inset-bottom,0px));display:grid;justify-items:end;gap:3px;pointer-events:none;font:500 12px/16px var(--f-map);color:var(--ink-2);text-shadow:0 0 3px var(--m-halo),0 0 3px var(--m-halo)}
+.scalebar{height:6px;border:1.5px solid var(--ink-2);border-top:0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+@media (max-width:720px){
+  .search{left:max(8px,env(safe-area-inset-left,0px));right:max(8px,env(safe-area-inset-right,0px));top:calc(8px + env(safe-area-inset-top,0px));width:auto}
+  .brand{display:none}
+  .key{left:max(8px,env(safe-area-inset-left,0px));right:max(8px,env(safe-area-inset-right,0px));bottom:calc(8px + env(safe-area-inset-bottom,0px));padding:4px}
+  .krow{display:grid;grid-template-columns:repeat(3,1fr);gap:2px}
+  .kbtn{flex-direction:column;justify-content:center;gap:2px;height:52px;padding:0 4px;font-size:13px}
+  .kbtn .long{display:none}
+  .kbtn .short{display:inline}
+  .khint{display:none}
+  .card{top:auto;left:max(8px,env(safe-area-inset-left,0px));right:max(8px,env(safe-area-inset-right,0px));bottom:calc(8px + env(safe-area-inset-bottom,0px));width:auto}
+  .card-open .key{display:none}
+  .scalebox{display:none}
+  .controls{right:max(8px,env(safe-area-inset-right,0px))}
+}
+
+/* Skylt: road-sign plates, square corners, condensed type */
+.sheet{border-radius:6px}
+.search{border-radius:6px;padding-left:6px}
+.brand{position:relative;background:#f3f3ef;color:#111;border:0;padding:5px 10px 9px;border-radius:4px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.18),0 1px 0 rgba(0,0,0,.35);font:700 21px/1 "Barlow Condensed","Arial Narrow",sans-serif;letter-spacing:.01em}
+.brand::after{content:"";position:absolute;left:3px;right:3px;bottom:4px;height:2.5px;background:#111}
+.key{border-radius:6px}
+.kbtn{border-radius:4px;font-weight:600;font-size:15px;letter-spacing:.01em}
+.kbtn[aria-pressed="true"]{box-shadow:inset 0 0 0 2px var(--focus)}
+.card h2{font:700 22px/1.15 var(--f-ui);letter-spacing:0}
+.tag{border-radius:4px}
+.grp{border-radius:6px}
+#results{border-radius:6px}
+.search{width:min(520px,calc(100% - 32px))}
+/* Temperature chip and its explainer */
+.tchip{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--line-2);border-radius:4px;background:var(--surface-2);font:600 15px/1 var(--f-ui);cursor:pointer;white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
+.tchip::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.tchip .v{font-weight:500;color:var(--ink-2)}
+.tchip.cold{background:var(--warn-bg);border-color:var(--warn);color:var(--warn)}
+.tchip.cold::before{background:var(--warn)}
+.tchip.cold .v{color:var(--warn)}
+.tpop{top:calc(100% + 8px);right:0;width:300px;padding:16px;display:grid;gap:10px;z-index:6}
+.tpop .big{display:flex;align-items:baseline;gap:10px;font:700 40px/1 var(--f-ui)}
+.tpop .big span{font:600 16px/1.2 var(--f-ui)}
+.tpop p{margin:0;font-size:14px;color:var(--ink-2)}
+.tpop label{display:grid;gap:6px;font-size:13px;color:var(--ink-3)}
+.tpop input{width:100%;accent-color:var(--walk);margin:0}
+/* Street card as a Stockholm street sign: white enamel, black condensed letters, name right-aligned, a rule, then "block" left and number right */
+.plates .plate{flex:1;min-width:0;margin:0;background:#f3f3ef;color:#111;border-radius:6px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.18),0 2px 0 rgba(0,0,0,.35);overflow:hidden}
+.plates .plate-name{margin:0;padding:9px 14px 5px;text-align:right;font:700 31px/1.05 "Barlow Condensed","Arial Narrow",sans-serif;letter-spacing:.01em;color:#111;white-space:nowrap;overflow:hidden}
+.plates .plate-row{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;border-top:3px solid #111;padding:6px 14px 8px}
+.plates .plate-kv{display:flex;align-items:center;gap:6px;font:700 17px/1.1 "Barlow Condensed","Arial Narrow",sans-serif;color:#111;min-width:0}
+.plates .plate-kv svg{flex:none}
+.plates .plate-no{font:700 30px/0.95 "Barlow Condensed","Arial Narrow",sans-serif;color:#111;white-space:nowrap;font-variant-numeric:tabular-nums}
+.plates .plate-no small{font-size:17px;font-weight:700}
+.card-head{align-items:center}
+.tag{border-radius:3px;padding:4px 10px 4px 4px;font-weight:700}
+.tag-walk{background:var(--walk);color:#0b1015}
+.tag-bike{background:var(--bike);color:#0b1015}
+.tag-both{background:linear-gradient(90deg,var(--walk) 50%,var(--bike) 50%);color:#0b1015}
+.tag-none{background:var(--surface-2);color:var(--ink-2);padding-left:10px}
+#results .r-name small{display:block;font-size:13px;color:var(--ink-3);margin-top:1px}
+/* The whole-city note when zoomed all the way out */
+.zoomnote{left:50%;top:calc(12px + 48px + 12px + env(safe-area-inset-top,0px));transform:translate(-50%,-6px);margin:0;padding:10px 16px;font:600 15px/1.3 var(--f-ui);text-align:center;opacity:0;pointer-events:none;transition:opacity .3s var(--ease),transform .3s var(--ease);max-width:calc(100% - 32px);z-index:2}
+.zoomnote.on{opacity:1;transform:translate(-50%,0)}
+.zoomnote b{color:var(--walk)}
+@media (prefers-reduced-motion:reduce){ .zoomnote{transition:opacity .2s} }
+@media (max-width:720px){ .brand{display:none} .search{padding-left:14px;width:auto} .kbtn{font-size:14px} .tchip .v{display:none} .tpop{left:0;right:0;width:auto} .zoomnote{top:calc(8px + 48px + 10px + env(safe-area-inset-top,0px))} }
+
+
+/* The sign is the way in: tap it for About */
+button.brand{cursor:pointer;flex:none}
+button.brand:hover{background:#ffffff}
+.about{top:calc(12px + 48px + 10px + env(safe-area-inset-top,0px));left:var(--gl);width:380px;max-height:calc(100% - 96px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));overflow:auto;padding:14px 16px 18px;z-index:5;overscroll-behavior:contain}
+.about-head{display:flex;gap:8px;align-items:center}
+.about-head .icon-btn{flex:none}
+.about h3{margin:18px 0 6px;font:700 12px/1.2 var(--f-ui);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+.about p,.about li{margin:0;font-size:14px;line-height:1.5;color:var(--ink-2)}
+.about p + p{margin-top:6px}
+.about ul{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.about li b{display:block;color:var(--ink);font-weight:600}
+.about a{color:var(--ink);text-decoration-color:var(--line-2);text-underline-offset:3px}
+.about a:hover{text-decoration-color:currentColor}
+.about .proto{margin-top:16px;padding:10px 12px;border-radius:4px;background:var(--surface-2);font-size:13px}
+.plates .plate-kv.plain{font-size:18px}
+.about-open .key{display:none}
+.credit{position:absolute;right:calc(var(--gr) + 60px);bottom:calc(4px + env(safe-area-inset-bottom,0px));margin:0;font:500 11px/14px var(--f-ui);color:var(--ink-3);text-shadow:0 0 3px var(--m-halo),0 0 3px var(--m-halo);z-index:2;white-space:nowrap}
+.credit a{color:inherit;text-underline-offset:2px}
+.scalebox{bottom:calc(24px + env(safe-area-inset-bottom,0px))}
+@media (max-width:720px){
+  .search{padding-left:6px}
+  .brand{display:inline-block;font-size:18px;padding:4px 8px 8px}
+  .brand::after{bottom:3px;height:2px}
+  .about{top:auto;left:max(8px,env(safe-area-inset-left,0px));right:max(8px,env(safe-area-inset-right,0px));bottom:calc(8px + env(safe-area-inset-bottom,0px));width:auto;max-height:80%;padding-top:8px}
+  .about::before{content:"";display:block;width:36px;height:4px;border-radius:2px;background:var(--line-2);margin:0 auto 8px}
+  .about-head{touch-action:none}
+  .about-open .controls{display:none}
+  .credit{right:max(12px,env(safe-area-inset-right,0px));bottom:calc(8px + 60px + 6px + env(safe-area-inset-bottom,0px))}
+  .card-open .credit,.about-open .credit{display:none}
+}
+
+/* MapLibre */
+.maplibregl-map{font:inherit;background:var(--m-land)}
+.maplibregl-canvas:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.maplibregl-ctrl-attrib{display:none}
+#root{height:100%}
+.toast{left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));padding:10px 14px;font-size:14px;z-index:8;white-space:nowrap}
+.loading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:var(--ink-2);font-size:14px;pointer-events:none}

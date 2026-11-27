@@ -1,0 +1,301 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { MapController, type Cat, type Picked, type SaltData } from "./map/controller";
+import { badgeSvg, swatchSvg } from "./map/badges";
+import { Icon, Plate, Svg } from "./components/parts";
+import { CAT_NAME, fmtDate, fmtDist, fmtLenParts, fmtTemp } from "./lib/format";
+import { getWeather, verdict, type Weather } from "./lib/weather";
+import { searchStreets, type Hit } from "./lib/search";
+
+const isPhone = () => window.innerWidth <= 720;
+const KEY: { cat: Cat; long: string; short: string }[] = [
+  { cat: "both", long: "Gång- och cykelbana", short: "Gång + cykel" },
+  { cat: "walk", long: "Gångbana", short: "Gång" },
+  { cat: "bike", long: "Cykelbana", short: "Cykel" },
+];
+
+export default function App() {
+  const mapEl = useRef<HTMLDivElement>(null);
+  const ctl = useRef<MapController | null>(null);
+  const [data, setData] = useState<SaltData | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [picked, setPicked] = useState<Picked | null>(null);
+  const [lock, setLock] = useState<Cat | null>(null);
+  const [hover, setHover] = useState<Cat | null>(null);
+  const [weather, setWeather] = useState<Weather | null>(null);
+  const [popOpen, setPopOpen] = useState(false);
+  const [about, setAbout] = useState(false);
+  const [zoom, setZoom] = useState(13);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Map
+  useEffect(() => {
+    const c = new MapController(mapEl.current!, { center: [18.066, 59.325], zoom: isPhone() ? 13 : 12.6 });
+    ctl.current = c;
+    if (new URLSearchParams(location.search).has("debug")) (window as unknown as { __map: unknown }).__map = c.map;
+    c.onPick = (p) => { setPicked(p); if (p) setAbout(false); };
+    c.onZoom = setZoom;
+    c.load("/data/salt.geojson").then(setData).catch(() => setLoadError(true));
+    return () => { c.destroy(); ctl.current = null; };
+  }, []);
+
+  // Weather
+  useEffect(() => {
+    let alive = true;
+    const run = () => getWeather().then((w) => alive && setWeather(w));
+    run();
+    const id = setInterval(run, 15 * 60_000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
+  const v = weather ? verdict(weather.t) : null;
+  useEffect(() => { ctl.current?.setCold(!!v?.cold); }, [v?.cold, data]);
+  useEffect(() => { ctl.current?.setFocus(hover || lock); }, [hover, lock, data]);
+
+  const totalMil = useMemo(() => {
+    const km = data?.metadata?.km; if (!km) return null;
+    return Math.round((km.both + km.walk + km.bike) / 10);
+  }, [data]);
+
+  const flash = useCallback((msg: string) => { setToast(msg); setTimeout(() => setToast(null), 3500); }, []);
+  const closeCard = () => { setPicked(null); ctl.current?.highlight(null); };
+  const openAbout = (open: boolean) => { setAbout(open); if (open) closeCard(); setPopOpen(false); };
+
+  const locate = () => {
+    if (!("geolocation" in navigator)) { flash("Din webbläsare kan inte visa din position."); return; }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => { ctl.current?.setMe(pos.coords.longitude, pos.coords.latitude); ctl.current?.flyTo(pos.coords.longitude, pos.coords.latitude, 15.5); },
+      () => flash("Kunde inte hitta din position. Tillåt platsåtkomst i webbläsaren."),
+      { enableHighAccuracy: true, timeout: 10_000 },
+    );
+  };
+
+  // Escape closes the top-most thing
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (popOpen) setPopOpen(false); else if (about) setAbout(false); else if (picked) closeCard();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // On phones, keep the zoom buttons just above whatever sheet is at the bottom
+  const ctrlRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const place = () => {
+      const ctr = ctrlRef.current; if (!ctr) return;
+      if (!isPhone()) { ctr.style.bottom = ""; return; }
+      const sheet = document.querySelector<HTMLElement>(about ? "#about" : picked ? "#card" : "#key");
+      if (!sheet) return;
+      ctr.style.bottom = `${window.innerHeight - sheet.getBoundingClientRect().top + (about || picked ? 12 : 30)}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  });
+
+  const showNearest = (p: Extract<Picked, { kind: "street" }>) => {
+    if (!p.nearest) return;
+    const f = p.nearest.feature;
+    ctl.current?.showFeature(f, isPhone() ? { top: 80, bottom: 220, left: 30, right: 70 } : { top: 80, bottom: 90, left: 370, right: 90 });
+    setPicked({ kind: "salt", name: null, props: f.properties, feature: f });
+  };
+
+  return (
+    <div className={`app${picked ? " card-open" : ""}${about ? " about-open" : ""}`}>
+      <div id="map" ref={mapEl} aria-label="Karta över saltade gång- och cykelbanor i Stockholm" />
+      {!data && <p className="loading">{loadError ? "Kunde inte ladda de saltade stråken. Ladda om sidan." : "Laddar saltade stråk…"}</p>}
+
+      <SearchBar
+        onBrand={() => openAbout(!about)} about={about}
+        weather={weather} popOpen={popOpen} setPopOpen={setPopOpen}
+        onChoose={async (h) => { setPopOpen(false); await ctl.current?.flyTo(h.lng, h.lat); ctl.current?.pickCenter(h.name); }}
+        nearestOf={(lng, lat) => { const n = ctl.current?.index?.nearest(lng, lat); return n ? { d: n.d, cat: n.feature.properties.cat } : null; }}
+      />
+
+      <nav className={`sheet key${lock ? " locked" : ""}`} id="key" aria-label="Saltade stråk">
+        <div className="krow">
+          {KEY.map((k) => (
+            <button key={k.cat} className="kbtn" type="button" aria-pressed={lock === k.cat}
+              onPointerEnter={(e) => e.pointerType === "mouse" && setHover(k.cat)} onPointerLeave={() => setHover(null)}
+              onClick={() => { setHover(null); setLock(lock === k.cat ? null : k.cat); }}>
+              <Svg html={swatchSvg(k.cat)} /><span className="long">{k.long}</span><span className="short">{k.short}</span>
+            </button>
+          ))}
+        </div>
+        <p className="khint">{lock ? `Visar bara ${CAT_NAME[lock].toLowerCase()}. Tryck igen för alla.` : "Tryck på en typ för att visa bara den."}</p>
+      </nav>
+
+      {picked && <StreetCard p={picked} cold={!!v?.cold} onClose={closeCard} onNearest={showNearest} />}
+      {about && <About data={data} totalMil={totalMil} onClose={() => openAbout(false)} />}
+
+      <div className="controls" id="controls" ref={ctrlRef}>
+        <div className="grp">
+          <button className="icon-btn" type="button" aria-label="Zooma in" onClick={() => ctl.current?.zoomBy(1)}>{Icon.plus}</button>
+          <button className="icon-btn" type="button" aria-label="Zooma ut" onClick={() => ctl.current?.zoomBy(-1)}>{Icon.minus}</button>
+          <button className="icon-btn" type="button" aria-label="Visa var jag är" onClick={locate}>{Icon.locate}</button>
+        </div>
+      </div>
+
+      {totalMil && <p className={`sheet zoomnote${zoom < 10.8 ? " on" : ""}`} aria-hidden={zoom >= 10.8}>Stockholm saltar <b>{totalMil} mil</b> gång- och cykelbanor i vinter.</p>}
+      <p className="credit" id="credit">
+        <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · Stockholms stad · SMHI
+      </p>
+      {toast && <p className="sheet toast" role="status">{toast}</p>}
+    </div>
+  );
+}
+
+function SearchBar(props: {
+  onBrand: () => void; about: boolean; weather: Weather | null; popOpen: boolean; setPopOpen: (o: boolean) => void;
+  onChoose: (h: Hit) => void; nearestOf: (lng: number, lat: number) => { d: number; cat: Cat } | null;
+}) {
+  const { weather, popOpen, setPopOpen } = props;
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<Hit[] | null>(null);
+  const [err, setErr] = useState(false);
+  const [active, setActive] = useState(0);
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  const v = weather ? verdict(weather.t) : null;
+
+  useEffect(() => {
+    const term = q.trim();
+    if (term.length < 2) { setHits(null); return; }
+    const ac = new AbortController();
+    const id = setTimeout(() => {
+      searchStreets(term, ac.signal).then((h) => { setHits(h); setErr(false); setActive(0); }).catch((e) => { if (e.name !== "AbortError") { setErr(true); setHits([]); } });
+    }, 250);
+    return () => { clearTimeout(id); ac.abort(); };
+  }, [q]);
+
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) { setPopOpen(false); setOpen(false); } };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [setPopOpen]);
+
+  const choose = (h: Hit) => { setQ(h.name); setOpen(false); (document.activeElement as HTMLElement)?.blur(); props.onChoose(h); };
+  const showList = open && hits !== null;
+
+  return (
+    <div className="sheet search" role="search" ref={wrap}>
+      <button className="brand" type="button" aria-expanded={props.about} aria-controls="about" aria-label="Saltgatan. Om tjänsten" onClick={props.onBrand}>Saltgatan</button>
+      {Icon.search}
+      <input id="q" type="text" placeholder="Sök gata" autoComplete="off" spellCheck={false} role="combobox"
+        aria-expanded={showList} aria-controls="results" aria-autocomplete="list" aria-label="Sök gata"
+        aria-activedescendant={showList && hits?.length ? `opt-${active}` : undefined}
+        value={q} onChange={(e) => { setQ(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)}
+        onKeyDown={(e) => {
+          if (!hits?.length) return;
+          if (e.key === "ArrowDown") { e.preventDefault(); setActive((active + 1) % hits.length); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); setActive((active - 1 + hits.length) % hits.length); }
+          else if (e.key === "Enter") { e.preventDefault(); choose(hits[active]); }
+          else if (e.key === "Escape") setOpen(false);
+        }} />
+      {weather && v && (
+        <button className={`tchip${v.cold ? " cold" : ""}`} type="button" aria-expanded={popOpen} aria-controls="tpop"
+          aria-label={`${fmtTemp(weather.t)}C, ${v.short}. Visa förklaring.`} onClick={() => setPopOpen(!popOpen)}>
+          <span>{fmtTemp(weather.t)}</span><span className="v">{v.short}</span>
+        </button>
+      )}
+      {showList && (
+        <ul id="results" role="listbox">
+          {hits!.length ? hits!.map((h, i) => {
+            const n = props.nearestOf(h.lng, h.lat), d = n ? n.d : null;
+            const salted = !!n && n.d < 25;
+            return (
+              <li key={h.name + h.area + i} id={`opt-${i}`} role="option" aria-selected={i === active}
+                onPointerDown={(e) => { e.preventDefault(); choose(h); }}>
+                {salted ? <Svg html={badgeSvg(n!.cat, 20)} /> : <svg width="20" height="20" aria-hidden="true"><circle cx="10" cy="10" r="4" fill="var(--line-2)" /></svg>}
+                <span className="r-name">{h.name}{!salted && <small>{d !== null ? `Närmaste saltade stråk ${fmtDist(d)} bort` : h.area}</small>}</span>
+                <span className="r-tag">{salted ? "Saltad" : h.area}</span>
+              </li>
+            );
+          }) : (
+            <li className="empty" role="option" aria-disabled="true" aria-selected={false}>
+              {err ? "Sökningen svarar inte just nu. Prova igen om en stund." : `Ingen gata heter ”${q.trim()}” i Stockholm. Prova en del av namnet.`}
+            </li>
+          )}
+        </ul>
+      )}
+      {popOpen && weather && v && (
+        <div className="sheet tpop" id="tpop">
+          <div className="big"><span style={{ font: "inherit" }}>{fmtTemp(weather.t)}</span><span>{v.short}</span></div>
+          <p>{v.long}</p>
+          {!v.cold && weather.minNext6h <= -8 && <p>Det blir kallare än −8 °C inom sex timmar, då kan saltet sluta verka.</p>}
+          <p className="ex" style={{ fontSize: 12, color: "var(--ink-3)" }}>
+            Från SMHI, prognos för kl. {new Date(weather.validTime).toLocaleTimeString("sv-SE", { hour: "2-digit", minute: "2-digit" })}.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StreetCard({ p, cold, onClose, onNearest }: { p: Picked; cold: boolean; onClose: () => void; onNearest: (p: Extract<Picked, { kind: "street" }>) => void }) {
+  if (p.kind === "salt") {
+    const [n, u] = fmtLenParts(p.props.len);
+    return (
+      <section className="sheet card plates" id="card" aria-live="polite" aria-labelledby="cardName">
+        <div className="card-head">
+          <Plate id="cardName" name={p.name || "Saltat stråk"} kv={<><Svg html={badgeSvg(p.props.cat, 22)} /><span>{CAT_NAME[p.props.cat]}</span></>} no={<>{n}<small> {u}</small></>} />
+          <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
+        </div>
+        <p className={`cstatus${cold ? " warn" : ""}`}>
+          {cold ? "Saltas av staden, men det är för kallt för att saltet ska verka just nu." : "Saltas av staden."}
+          {p.props.prio ? " Del av det prioriterade cykelnätet." : ""}
+        </p>
+      </section>
+    );
+  }
+  return (
+    <section className="sheet card plates" id="card" aria-live="polite" aria-labelledby="cardName">
+      <div className="card-head">
+        <Plate id="cardName" name={p.name} kv={<span>Inte saltad</span>} />
+        <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
+      </div>
+      <p className="cstatus">
+        Saltas inte och kan vara isig.{" "}
+        {p.nearest && (<>Närmaste saltade stråk ligger {fmtDist(p.nearest.d)} bort. <button className="link" type="button" onClick={() => onNearest(p)}>Visa det</button></>)}
+      </p>
+    </section>
+  );
+}
+
+function About({ data, totalMil, onClose }: { data: SaltData | null; totalMil: number | null; onClose: () => void }) {
+  const head = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLElement>(null);
+  useEffect(() => { sheet.current?.querySelector<HTMLButtonElement>(".icon-btn")?.focus(); }, []);
+  // On phones the sheet can be swiped down by its sign
+  useEffect(() => {
+    const h = head.current, s = sheet.current; if (!h || !s) return;
+    let y0: number | null = null;
+    const down = (e: PointerEvent) => { if (isPhone() && !(e.target as HTMLElement).closest("button")) { y0 = e.clientY; h.setPointerCapture(e.pointerId); } };
+    const move = (e: PointerEvent) => { if (y0 !== null) s.style.transform = `translateY(${Math.max(0, e.clientY - y0)}px)`; };
+    const up = (e: PointerEvent) => { if (y0 === null) return; const dy = e.clientY - y0; y0 = null; s.style.transform = ""; if (dy > 70) onClose(); };
+    h.addEventListener("pointerdown", down); h.addEventListener("pointermove", move); h.addEventListener("pointerup", up); h.addEventListener("pointercancel", up);
+    return () => { h.removeEventListener("pointerdown", down); h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up); h.removeEventListener("pointercancel", up); };
+  }, [onClose]);
+  const km = data?.metadata?.km;
+  return (
+    <section className="sheet about plates" id="about" role="dialog" aria-labelledby="aboutTitle" ref={sheet}>
+      <div className="about-head" ref={head}>
+        <Plate id="aboutTitle" name="Saltgatan" kv={<span>kv. Om tjänsten</span>} no={new Date().getFullYear()} />
+        <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
+      </div>
+      <h3>Vad är det här?</h3>
+      <p>En karta över gång- och cykelbanorna som Stockholms stad sopsaltar i vinter, så att du ser var det bör vara isfritt innan du går ut.{totalMil ? ` I vinter är det ${totalMil} mil${km ? `: ${km.both} km delade gång- och cykelbanor, ${km.walk} km gångbanor och ${km.bike} km cykelbanor` : ""}.` : ""}</p>
+      <h3>Data</h3>
+      <ul>
+        <li><b>Saltade stråk</b>Stockholms stad, öppna geodata: Sopsaltningsstråk. {data?.metadata?.fetchedAt ? `Hämtad ${fmtDate(data.metadata.fetchedAt)}.` : ""} <a href="https://openstreetgs.stockholm.se/" target="_blank" rel="noopener">openstreetgs.stockholm.se</a></li>
+        <li><b>Karta</b><a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>, data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-bidragsgivare</a></li>
+        <li><b>Temperatur</b>SMHI, öppna data (CC BY 4.0). Bearbetad till en enkel bedömning av om saltet verkar. <a href="https://www.smhi.se/data" target="_blank" rel="noopener">smhi.se/data</a></li>
+        <li><b>Gatusök</b><a href="https://photon.komoot.io" target="_blank" rel="noopener">Photon</a> av komoot, med data från OpenStreetMap.</li>
+      </ul>
+      <h3>Bra att veta</h3>
+      <p>Staden når inte varje hörn och hoppar över sträckor med vägarbete. Under −8 °C plogar staden i stället för att salta, så även saltade stråk kan vara hala.</p>
+      <h3>Om Saltgatan</h3>
+      <p>Ett fristående projekt av Kristoffer Avci Nåmark, inte kopplat till Stockholms stad.</p>
+    </section>
+  );
+}
