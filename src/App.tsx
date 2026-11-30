@@ -5,8 +5,12 @@ import { Icon, Plate, Svg } from "./components/parts";
 import { CAT_NAME, fmtDate, fmtDist, fmtLenParts, fmtTemp } from "./lib/format";
 import { getWeather, verdict, type Weather } from "./lib/weather";
 import { searchStreets, type Hit } from "./lib/search";
+import { SaltGraph, toGpx, type Loop } from "./lib/route";
+import type { Position } from "geojson";
 
 const isPhone = () => window.innerWidth <= 720;
+const DISTANCES = [5, 8, 10, 15, 21];
+type Plan = { start: Position; name: string; km: number; loops: Loop[]; idx: number };
 const KEY: { cat: Cat; long: string; short: string }[] = [
   { cat: "both", long: "Gång- och cykelbana", short: "Gång + cykel" },
   { cat: "walk", long: "Gångbana", short: "Gång" },
@@ -27,13 +31,17 @@ export default function App() {
   const [zoom, setZoom] = useState(13);
   const [toast, setToast] = useState<string | null>(null);
   const [locHelp, setLocHelp] = useState(false);
+  const [here, setHere] = useState<Position | null>(null);
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const planRef = useRef<Plan | null>(null); planRef.current = plan;
+  const graph = useRef<SaltGraph | null>(null);
 
   // Map
   useEffect(() => {
     const c = new MapController(mapEl.current!, { center: [18.066, 59.325], zoom: isPhone() ? 13 : 12.6 });
     ctl.current = c;
     if (new URLSearchParams(location.search).has("debug")) (window as unknown as { __map: unknown }).__map = c.map;
-    c.onPick = (p) => { setPicked(p); if (p) setAbout(false); };
+    c.onPick = (p) => { if (planRef.current) return; setPicked(p); setHere(null); if (p) setAbout(false); };
     c.onZoom = setZoom;
     c.load("/data/salt.geojson").then(setData).catch(() => setLoadError(true));
     return () => { c.destroy(); ctl.current = null; };
@@ -57,7 +65,22 @@ export default function App() {
   }, [data]);
 
   const flash = useCallback((msg: string) => { setToast(msg); setTimeout(() => setToast(null), 3500); }, []);
-  const closeCard = () => { setPicked(null); setLocHelp(false); ctl.current?.highlight(null); ctl.current?.setPin(null); };
+  const closeCard = () => { setPicked(null); setLocHelp(false); setHere(null); ctl.current?.highlight(null); ctl.current?.setPin(null); };
+
+  // Loop planning
+  const routePadding = () => (isPhone() ? { top: 80, bottom: 300, left: 30, right: 70 } : { top: 90, bottom: 60, left: 380, right: 90 });
+  const planLoops = (start: Position, name: string, km: number) => {
+    if (!data) return;
+    graph.current ??= new SaltGraph(data);
+    const loops = graph.current.loops(start, km * 1000);
+    setPicked(null); setHere(null); setLocHelp(false); setAbout(false);
+    ctl.current?.highlight(null);
+    ctl.current?.setPin(start as [number, number]);
+    setPlan({ start, name, km, loops, idx: 0 });
+  };
+  const closePlan = () => { setPlan(null); ctl.current?.setRoute(null); ctl.current?.setPin(null); };
+  const loop = plan?.loops[plan.idx] ?? null;
+  useEffect(() => { if (plan) ctl.current?.setRoute(loop ? loop.segments : null, routePadding()); }, [loop]); // eslint-disable-line react-hooks/exhaustive-deps
   const openAbout = (open: boolean) => { setAbout(open); if (open) closeCard(); setPopOpen(false); };
 
   // Location: when it's blocked, explain how to turn it on for this phone or browser
@@ -69,7 +92,11 @@ export default function App() {
       if (st?.state === "denied") { blocked(); return; }
     } catch { /* not supported: just ask */ }
     navigator.geolocation.getCurrentPosition(
-      (pos) => { setLocHelp(false); ctl.current?.setMe(pos.coords.longitude, pos.coords.latitude); ctl.current?.flyTo(pos.coords.longitude, pos.coords.latitude, 15.5); },
+      (pos) => {
+        const at: Position = [pos.coords.longitude, pos.coords.latitude];
+        setLocHelp(false); ctl.current?.setMe(at[0], at[1]); ctl.current?.flyTo(at[0], at[1], 15.5);
+        if (!planRef.current) { setPicked(null); setAbout(false); ctl.current?.highlight(null); setHere(at); }
+      },
       (err) => err.code === err.PERMISSION_DENIED ? blocked() : flash("Hittade inte din position just nu. Försök igen."),
       { enableHighAccuracy: true, timeout: 10_000 },
     );
@@ -79,7 +106,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (popOpen) setPopOpen(false); else if (about) setAbout(false); else if (picked || locHelp) closeCard();
+      if (popOpen) setPopOpen(false); else if (about) setAbout(false); else if (plan) closePlan(); else if (picked || locHelp || here) closeCard();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -91,9 +118,9 @@ export default function App() {
     const place = () => {
       const ctr = ctrlRef.current; if (!ctr) return;
       if (!isPhone()) { ctr.style.bottom = ""; return; }
-      const sheet = document.querySelector<HTMLElement>(about ? "#about" : picked || locHelp ? "#card" : "#key");
+      const sheet = document.querySelector<HTMLElement>(about ? "#about" : picked || locHelp || here || plan ? "#card" : "#key");
       if (!sheet) return;
-      ctr.style.bottom = `${window.innerHeight - sheet.getBoundingClientRect().top + (about || picked || locHelp ? 12 : 30)}px`;
+      ctr.style.bottom = `${window.innerHeight - sheet.getBoundingClientRect().top + (about || picked || locHelp || here || plan ? 12 : 30)}px`;
     };
     place();
     window.addEventListener("resize", place);
@@ -108,15 +135,15 @@ export default function App() {
   };
 
   return (
-    <div className={`app${picked || locHelp ? " card-open" : ""}${about ? " about-open" : ""}`}>
+    <div className={`app${picked || locHelp || here || plan ? " card-open" : ""}${about ? " about-open" : ""}`}>
       <div id="map" ref={mapEl} aria-label="Karta över saltade gång- och cykelbanor i Stockholm" />
       {!data && <p className="loading">{loadError ? "Kunde inte ladda de saltade stråken. Ladda om sidan." : "Laddar saltade stråk…"}</p>}
 
       <SearchBar
-        onBrand={() => openAbout(!about)} about={about}
+        onBrand={() => { closePlan(); openAbout(!about); }} about={about}
         weather={weather} popOpen={popOpen} setPopOpen={setPopOpen}
         onChoose={async (h) => {
-          setPopOpen(false);
+          setPopOpen(false); closePlan();
           const c = ctl.current; if (!c) return;
           c.setPin(null);
           await c.flyTo(h.lng, h.lat, h.housenumber ? 17 : 16.5);
@@ -144,7 +171,13 @@ export default function App() {
         <p className="khint">{lock ? `Visar bara ${CAT_NAME[lock].toLowerCase()}. Tryck igen för alla.` : "Tryck på en typ för att visa bara den."}</p>
       </nav>
 
-      {picked && <StreetCard p={picked} cold={!!v?.cold} onClose={closeCard} onNearest={showNearest} />}
+      {picked && !plan && <StreetCard p={picked} cold={!!v?.cold} onClose={closeCard} onNearest={showNearest}
+        onLoop={picked.kind === "street" && picked.no && picked.geometry.type === "Point" ? () => planLoops((picked.geometry as { coordinates: Position }).coordinates, `${picked.name} ${picked.no}`, 10) : undefined} />}
+      {here && !picked && !plan && <HereCard at={here} nearest={ctl.current?.index?.nearest(here[0], here[1]) ?? null} onLoop={() => planLoops(here, "Din plats", 10)} onClose={closeCard} />}
+      {plan && <RouteCard plan={plan} cold={!!v?.cold}
+        onKm={(km) => planLoops(plan.start, plan.name, km)}
+        onStep={(d) => setPlan({ ...plan, idx: (plan.idx + d + plan.loops.length) % plan.loops.length })}
+        onClose={closePlan} />}
       {locHelp && !picked && <LocationHelp onRetry={() => { setLocHelp(false); locate(); }} onClose={closeCard} />}
       {about && <About data={data} totalMil={totalMil} onClose={() => openAbout(false)} />}
 
@@ -288,7 +321,66 @@ function LocationHelp({ onRetry, onClose }: { onRetry: () => void; onClose: () =
   );
 }
 
-function StreetCard({ p, cold, onClose, onNearest }: { p: Picked; cold: boolean; onClose: () => void; onNearest: (p: Extract<Picked, { kind: "street" }>) => void }) {
+function HereCard({ at: _at, nearest, onLoop, onClose }: { at: Position; nearest: { d: number } | null; onLoop: () => void; onClose: () => void }) {
+  return (
+    <section className="sheet card plates" id="card" aria-live="polite" aria-labelledby="cardName">
+      <div className="card-head">
+        <Plate id="cardName" name="Här är du" kv={<span>{nearest ? (nearest.d < 35 ? "Saltat här" : `Saltat ${fmtDist(nearest.d)} bort`) : "Långt till saltat"}</span>} />
+        <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
+      </div>
+      <p className="cstatus"><button className="link" type="button" onClick={onLoop}>Spring en slinga härifrån</button></p>
+    </section>
+  );
+}
+
+function RouteCard({ plan, cold, onKm, onStep, onClose }: { plan: Plan; cold: boolean; onKm: (km: number) => void; onStep: (d: number) => void; onClose: () => void }) {
+  const loop = plan.loops[plan.idx];
+  const [n, u] = loop ? fmtLenParts(loop.len) : ["", ""];
+  const gpx = () => {
+    if (!loop) return;
+    const name = `Saltgatan ${plan.km} km från ${plan.name}`;
+    const url = URL.createObjectURL(new Blob([toGpx(loop, name)], { type: "application/gpx+xml" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `saltgatan-${plan.km}km.gpx` });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  return (
+    <section className="sheet card plates routecard" id="card" aria-live="polite" aria-labelledby="cardName">
+      <div className="card-head">
+        <Plate id="cardName" name={plan.name} kv={<span>{loop ? `${Math.round(loop.salted * 100)} % saltat` : "Ingen slinga"}</span>} no={loop ? <>{n}<small> {u}</small></> : undefined} />
+        <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
+      </div>
+      <div className="kms" role="group" aria-label="Längd">
+        {DISTANCES.map((km) => (
+          <button key={km} type="button" className="km" aria-pressed={km === plan.km} onClick={() => onKm(km)}>{km}<small> km</small></button>
+        ))}
+      </div>
+      {loop ? (
+        <>
+          <p className={`cstatus${cold ? " warn" : ""}`}>
+            {loop.links >= 50 ? `${fmtDist(loop.links)} går utanför det saltade (streckat).` : "Hela slingan går på saltade stråk."}
+            {loop.repeat > 0.15 ? " En del springs fram och tillbaka." : ""}
+            {cold ? " Men det är för kallt för att saltet ska verka just nu." : ""}
+          </p>
+          <div className="rnav">
+            {plan.loops.length > 1 && (
+              <span className="rstep">
+                <button className="icon-btn" type="button" aria-label="Föregående förslag" onClick={() => onStep(-1)}>{Icon.prev}</button>
+                <span className="num">{plan.idx + 1} av {plan.loops.length}</span>
+                <button className="icon-btn" type="button" aria-label="Nästa förslag" onClick={() => onStep(1)}>{Icon.next}</button>
+              </span>
+            )}
+            <button className="link" type="button" onClick={gpx}>Ladda ner GPX</button>
+          </div>
+        </>
+      ) : (
+        <p className="cstatus">Hittade ingen bra slinga på {plan.km} km här. Prova en annan längd.</p>
+      )}
+    </section>
+  );
+}
+
+function StreetCard({ p, cold, onClose, onNearest, onLoop }: { p: Picked; cold: boolean; onClose: () => void; onNearest: (p: Extract<Picked, { kind: "street" }>) => void; onLoop?: () => void }) {
   if (p.kind === "salt") {
     const [n, u] = fmtLenParts(p.props.len);
     return (
@@ -324,6 +416,7 @@ function StreetCard({ p, cold, onClose, onNearest }: { p: Picked; cold: boolean;
           {p.nearest && (<>Närmaste saltade stråk ligger {fmtDist(p.nearest.d)} bort. <button className="link" type="button" onClick={() => onNearest(p)}>Visa det</button></>)}
         </p>
       )}
+      {onLoop && <p className="cstatus"><button className="link" type="button" onClick={onLoop}>Spring en slinga härifrån</button></p>}
     </section>
   );
 }

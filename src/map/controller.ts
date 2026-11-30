@@ -27,6 +27,7 @@ export class MapController {
   private focus: Cat | null = null;
   private cold = false;
   private sweep = reduceMotion() ? 1 : 0;
+  private routeOn = false;
   private ready: Promise<void>;
   onPick: (p: Picked | null) => void = () => {};
   onZoom: (z: number) => void = () => {};
@@ -86,6 +87,16 @@ export class MapController {
         paint: { "icon-opacity": 0 },
       });
     }
+    // A planned loop: its own salted stretches drawn bright over a dimmed network, unsalted links dashed
+    m.addSource("route", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    const isK = (k: string) => ["==", ["get", "kind"], k] as ExpressionSpecification;
+    m.addLayer({ id: "route-halo", type: "line", source: "route", layout: line, paint: { "line-color": C.ink, "line-opacity": 0.9, "line-width": w(1, 8) } });
+    m.addLayer({ id: "route-casing", type: "line", source: "route", layout: line, paint: { "line-color": C.casing, "line-width": w(1, 3) } });
+    m.addLayer({ id: "route-walk", type: "line", source: "route", filter: isK("walk"), layout: line, paint: { "line-color": C.walk, "line-width": w(1) } });
+    m.addLayer({ id: "route-bike", type: "line", source: "route", filter: isK("bike"), layout: line, paint: { "line-color": C.bike, "line-width": w(1) } });
+    m.addLayer({ id: "route-both-walk", type: "line", source: "route", filter: isK("both"), layout: line, paint: { "line-color": C.walk, "line-width": w(0.5, 0.4), "line-offset": w(-0.25) } });
+    m.addLayer({ id: "route-both-bike", type: "line", source: "route", filter: isK("both"), layout: line, paint: { "line-color": C.bike, "line-width": w(0.5, 0.4), "line-offset": w(0.25) } });
+    m.addLayer({ id: "route-link", type: "line", source: "route", filter: isK("link"), layout: { "line-cap": "butt", "line-join": "round" }, paint: { "line-color": C.ink, "line-width": w(0.6), "line-dasharray": [1.2, 1.2] } });
     // A marker for a searched address
     m.addSource("pin", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     m.addLayer({ id: "pin", type: "circle", source: "pin", paint: { "circle-radius": 7, "circle-color": "#f3f3ef", "circle-stroke-color": "#0b1015", "circle-stroke-width": 3 } });
@@ -118,7 +129,7 @@ export class MapController {
 
   private applyOpacity() {
     if (!this.map.getLayer("salt-casing")) return;
-    const base = this.cold ? 0.3 : 1;
+    const base = (this.cold ? 0.3 : 1) * (this.routeOn ? 0.28 : 1);
     for (const id of [...SALT_LAYERS, ...BADGES]) {
       const cat = layerCat[id];
       const dim = this.focus && cat && cat !== this.focus ? 0.12 : 1;
@@ -126,6 +137,19 @@ export class MapController {
       if (id.startsWith("badge")) this.map.setPaintProperty(id, "icon-opacity", this.sweep < 1 ? 0 : base * dim);
       else this.map.setPaintProperty(id, "line-opacity", base * dim * casingDim);
     }
+  }
+
+  // Show a planned loop (segments with a kind), or clear it
+  setRoute(segments: { kind: string; coords: Position[] }[] | null, padding?: maplibregl.PaddingOptions) {
+    const src = this.map.getSource("route") as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    this.routeOn = !!segments;
+    src.setData({ type: "FeatureCollection", features: (segments || []).map((g) => ({ type: "Feature", properties: { kind: g.kind }, geometry: { type: "LineString", coordinates: g.coords } })) });
+    this.applyOpacity();
+    if (!segments?.length) return;
+    const b = new maplibregl.LngLatBounds();
+    for (const g of segments) for (const c of g.coords) b.extend(c as [number, number]);
+    this.map.fitBounds(b, { padding: padding ?? 60, maxZoom: 16, duration: reduceMotion() ? 0 : 700 });
   }
 
   setFocus(cat: Cat | null) { this.focus = cat; this.applyOpacity(); }
