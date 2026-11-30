@@ -26,6 +26,7 @@ export default function App() {
   const [about, setAbout] = useState(false);
   const [zoom, setZoom] = useState(13);
   const [toast, setToast] = useState<string | null>(null);
+  const [locHelp, setLocHelp] = useState(false);
 
   // Map
   useEffect(() => {
@@ -56,14 +57,20 @@ export default function App() {
   }, [data]);
 
   const flash = useCallback((msg: string) => { setToast(msg); setTimeout(() => setToast(null), 3500); }, []);
-  const closeCard = () => { setPicked(null); ctl.current?.highlight(null); ctl.current?.setPin(null); };
+  const closeCard = () => { setPicked(null); setLocHelp(false); ctl.current?.highlight(null); ctl.current?.setPin(null); };
   const openAbout = (open: boolean) => { setAbout(open); if (open) closeCard(); setPopOpen(false); };
 
-  const locate = () => {
+  // Location: when it's blocked, explain how to turn it on for this phone or browser
+  const blocked = () => { setPicked(null); setAbout(false); ctl.current?.highlight(null); setLocHelp(true); };
+  const locate = async () => {
     if (!("geolocation" in navigator)) { flash("Din webbläsare kan inte visa din position."); return; }
+    try {
+      const st = await navigator.permissions?.query({ name: "geolocation" });
+      if (st?.state === "denied") { blocked(); return; }
+    } catch { /* not supported: just ask */ }
     navigator.geolocation.getCurrentPosition(
-      (pos) => { ctl.current?.setMe(pos.coords.longitude, pos.coords.latitude); ctl.current?.flyTo(pos.coords.longitude, pos.coords.latitude, 15.5); },
-      () => flash("Kunde inte hitta din position. Tillåt platsåtkomst i webbläsaren."),
+      (pos) => { setLocHelp(false); ctl.current?.setMe(pos.coords.longitude, pos.coords.latitude); ctl.current?.flyTo(pos.coords.longitude, pos.coords.latitude, 15.5); },
+      (err) => err.code === err.PERMISSION_DENIED ? blocked() : flash("Hittade inte din position just nu. Försök igen."),
       { enableHighAccuracy: true, timeout: 10_000 },
     );
   };
@@ -72,7 +79,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (popOpen) setPopOpen(false); else if (about) setAbout(false); else if (picked) closeCard();
+      if (popOpen) setPopOpen(false); else if (about) setAbout(false); else if (picked || locHelp) closeCard();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -84,9 +91,9 @@ export default function App() {
     const place = () => {
       const ctr = ctrlRef.current; if (!ctr) return;
       if (!isPhone()) { ctr.style.bottom = ""; return; }
-      const sheet = document.querySelector<HTMLElement>(about ? "#about" : picked ? "#card" : "#key");
+      const sheet = document.querySelector<HTMLElement>(about ? "#about" : picked || locHelp ? "#card" : "#key");
       if (!sheet) return;
-      ctr.style.bottom = `${window.innerHeight - sheet.getBoundingClientRect().top + (about || picked ? 12 : 30)}px`;
+      ctr.style.bottom = `${window.innerHeight - sheet.getBoundingClientRect().top + (about || picked || locHelp ? 12 : 30)}px`;
     };
     place();
     window.addEventListener("resize", place);
@@ -101,7 +108,7 @@ export default function App() {
   };
 
   return (
-    <div className={`app${picked ? " card-open" : ""}${about ? " about-open" : ""}`}>
+    <div className={`app${picked || locHelp ? " card-open" : ""}${about ? " about-open" : ""}`}>
       <div id="map" ref={mapEl} aria-label="Karta över saltade gång- och cykelbanor i Stockholm" />
       {!data && <p className="loading">{loadError ? "Kunde inte ladda de saltade stråken. Ladda om sidan." : "Laddar saltade stråk…"}</p>}
 
@@ -138,6 +145,7 @@ export default function App() {
       </nav>
 
       {picked && <StreetCard p={picked} cold={!!v?.cold} onClose={closeCard} onNearest={showNearest} />}
+      {locHelp && !picked && <LocationHelp onRetry={() => { setLocHelp(false); locate(); }} onClose={closeCard} />}
       {about && <About data={data} totalMil={totalMil} onClose={() => openAbout(false)} />}
 
       <div className="controls" id="controls" ref={ctrlRef}>
@@ -241,6 +249,42 @@ function SearchBar(props: {
         </div>
       )}
     </div>
+  );
+}
+
+// How to allow location, for the browser this is running in
+function locationSteps(): string[] {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  if (ios && /CriOS/.test(ua)) return [
+    "Öppna Inställningar → Chrome → Plats och välj När appen används.",
+    "Kontrollera att Platstjänster är på under Inställningar → Integritet och säkerhet.",
+  ];
+  if (ios) return [
+    "Tryck på ikonen till vänster i adressfältet (eller aA), välj Webbplatsinställningar och sätt Plats till Tillåt.",
+    "Hjälper inte det: öppna Inställningar → Integritet och säkerhet → Platstjänster, slå på Platstjänster och välj När appen används under Safari-webbplatser.",
+  ];
+  if (/Android/.test(ua)) return [
+    "Tryck på ikonen till vänster i adressfältet, välj Behörigheter och sätt Plats till Tillåt.",
+    "Kontrollera att Plats är på i telefonens snabbinställningar.",
+  ];
+  return [
+    "Klicka på ikonen till vänster i adressfältet och tillåt Plats för den här sidan.",
+    "Ladda om sidan om det inte fungerar direkt.",
+  ];
+}
+
+function LocationHelp({ onRetry, onClose }: { onRetry: () => void; onClose: () => void }) {
+  return (
+    <section className="sheet card lochelp" id="card" aria-live="polite" aria-labelledby="locTitle">
+      <div className="card-head">
+        <h2 id="locTitle">Platsen är avstängd</h2>
+        <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
+      </div>
+      <p className="cstatus">Saltgatan behöver din plats för att visa var du är. Den används bara på kartan och sparas inte.</p>
+      <ol className="steps">{locationSteps().map((t) => <li key={t}>{t}</li>)}</ol>
+      <p className="cstatus"><button className="link" type="button" onClick={onRetry}>Försök igen</button></p>
+    </section>
   );
 }
 

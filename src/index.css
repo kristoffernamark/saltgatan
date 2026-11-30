@@ -175,5 +175,10 @@ button.brand:hover{background:#ffffff}
 .maplibregl-canvas:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 .maplibregl-ctrl-attrib{display:none}
 #root{height:100%}
-.toast{left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));padding:10px 14px;font-size:14px;z-index:8;white-space:nowrap}
+.toast{left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));padding:10px 14px;font-size:14px;z-index:8;width:max-content;max-width:calc(100% - 32px);text-align:center}
 .loading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:var(--ink-2);font-size:14px;pointer-events:none}
+
+/* Location help */
+.lochelp{padding-right:8px}
+.lochelp .steps{margin:0;padding:0 8px 0 20px;list-style:decimal;display:grid;gap:6px;font-size:14px;line-height:1.45;color:var(--ink-2)}
+.lochelp .steps li::marker{color:var(--ink-3);font-weight:600}
