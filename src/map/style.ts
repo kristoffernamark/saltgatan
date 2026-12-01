@@ -1,5 +1,8 @@
 import type { StyleSpecification, ExpressionSpecification } from "maplibre-gl";
 
+// Only streets and paths: ferry routes, rail and lifts also carry names but aren't places to run
+const streetsOnly: ExpressionSpecification = ["!", ["in", ["get", "class"], ["literal", ["ferry", "rail", "transit", "aerialway"]]]];
+
 // Base map: OpenFreeMap vector tiles (OpenMapTiles schema), restyled dark and quiet so
 // only the salted paths carry colour.
 export const C = {
@@ -69,7 +72,7 @@ export const style: StyleSpecification = {
     },
     // Invisible, wide lines with street names, used only to find which street was tapped
     {
-      id: "road-hit", type: "line", source: "omt", "source-layer": "transportation_name", minzoom: 12,
+      id: "road-hit", type: "line", source: "omt", "source-layer": "transportation_name", minzoom: 12, filter: streetsOnly,
       paint: { "line-color": "#000", "line-opacity": 0, "line-width": 18 },
     },
   ],
@@ -83,7 +86,7 @@ export const labelLayers: StyleSpecification["layers"] = [
     paint: { "text-color": C.waterInk, "text-halo-color": C.land, "text-halo-width": 1 },
   },
   {
-    id: "road-label", type: "symbol", source: "omt", "source-layer": "transportation_name", minzoom: 13.5,
+    id: "road-label", type: "symbol", source: "omt", "source-layer": "transportation_name", minzoom: 13.5, filter: streetsOnly,
     layout: {
       "symbol-placement": "line", "text-field": name, "text-font": ["Noto Sans Regular"],
       "text-size": ["interpolate", ["linear"], ["zoom"], 14, 11, 18, 14], "symbol-spacing": 320, "text-padding": 4,
