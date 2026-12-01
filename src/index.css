@@ -193,3 +193,10 @@ button.brand:hover{background:#ffffff}
 .rnav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-right:14px;min-height:44px}
 .rstep{display:flex;align-items:center;gap:2px;margin-left:-12px;font-size:14px;color:var(--ink-2)}
 .rnav .link{margin-left:auto}
+
+/* Whole-street card: the street's mix of path types */
+.mixbar{display:flex;width:54px;height:10px;border-radius:2px;overflow:hidden;box-shadow:0 0 0 1.5px #111;flex:none;margin-right:2px}
+.mixbar i{display:block;min-width:4px}
+.mixbar .walk{background:var(--walk,#ffd23f)}
+.mixbar .bike{background:var(--bike,#3db8ff)}
+.mixbar .both{background:linear-gradient(var(--walk,#ffd23f) 50%,var(--bike,#3db8ff) 50%)}
