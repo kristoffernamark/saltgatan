@@ -408,11 +408,11 @@ function StreetCard({ p, cold, onClose, onNearest, onLoop, whole, onWhole }: { p
     return (
       <section className="sheet card plates" id="card" aria-live="polite" aria-labelledby="cardName">
         <div className="card-head">
-          <Plate id="cardName" name={s.name} kv={<><MixBar byCat={s.byCat} /><span>Längs gatan</span></>} no={<>{n}<small> {u}</small></>} />
+          <Plate id="cardName" name={s.name || p.name || "Saltat stråk"} kv={<><MixBar byCat={s.byCat} /><span>Hela stråket</span></>} no={<>{n}<small> {u}</small></>} />
           <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
         </div>
         <p className={`cstatus${cold ? " warn" : ""}`}>
-          {mixText(s.byCat)} saltas längs gatan.
+          {mixText(s.byCat)} saltas längs stråket.
           {cold ? " Men det är för kallt för att saltet ska verka just nu." : ""}{" "}
           <button className="link" type="button" onClick={() => onWhole(false)}>Visa bara den här delen</button>
         </p>
@@ -430,7 +430,7 @@ function StreetCard({ p, cold, onClose, onNearest, onLoop, whole, onWhole }: { p
         <p className={`cstatus${cold ? " warn" : ""}`}>
           {cold ? "Saltas av staden, men det är för kallt för att saltet ska verka just nu." : "Saltas av staden."}
           {p.props.prio ? " Del av det prioriterade cykelnätet." : ""}
-          {p.street ? <>{" "}<button className="link" type="button" onClick={() => onWhole(true)}>Visa hela gatan</button></> : null}
+          {p.street ? <>{" "}<button className="link" type="button" onClick={() => onWhole(true)}>Visa hela stråket</button></> : null}
         </p>
       </section>
     );

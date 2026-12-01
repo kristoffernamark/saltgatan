@@ -7,7 +7,7 @@ import type { FeatureCollection, LineString, Position } from "geojson";
 
 type Cat = "both" | "walk" | "bike";
 export type Kind = Cat | "link";
-type Edge = { a: number; b: number; len: number; kind: Kind; coords: Position[] };
+type Edge = { a: number; b: number; len: number; kind: Kind; coords: Position[]; fid: number };
 
 const LAT0 = 59.33, KX = 111320 * Math.cos((LAT0 * Math.PI) / 180), KY = 110540;
 const toXY = (p: Position): [number, number] => [p[0] * KX, p[1] * KY];
@@ -84,14 +84,14 @@ export class SaltGraph {
       for (let k = 1; k < idx.length; k++) {
         const part = pts.slice(idx[k - 1], idx[k] + 1);
         if (part.length < 2) continue;
-        this.addEdge(part, f.properties.cat);
+        this.addEdge(part, f.properties.cat, (f.id as number) ?? fi);
       }
     }
 
     // 3. Links between stretches that nearly meet
     for (const j of joins) {
       const a = this.node(j.from), b = this.node(j.to);
-      if (a !== b && j.d > MERGE_M) this.edges.push({ a, b, len: j.d, kind: "link", coords: [j.from, j.to] });
+      if (a !== b && j.d > MERGE_M) this.edges.push({ a, b, len: j.d, kind: "link", coords: [j.from, j.to], fid: -1 });
     }
     this.nodes.forEach((n, i) => { const [x, y] = toXY(n); push(this.grid, key(x, y), i); });
     this.adj = this.nodes.map(() => []);
@@ -122,12 +122,47 @@ export class SaltGraph {
     return this.nodes.length - 1;
   }
 
-  private addEdge(coords: Position[], kind: Kind) {
+  private addEdge(coords: Position[], kind: Kind, fid: number) {
     let len = 0;
     for (let i = 1; i < coords.length; i++) len += dist(coords[i - 1], coords[i]);
     const a = this.node(coords[0]), b = this.node(coords[coords.length - 1]);
     if (a === b && len < 1) return;
-    this.edges.push({ a, b, len, kind, coords });
+    this.edges.push({ a, b, len, kind, coords, fid });
+  }
+
+  // Follow a salted path the way you'd run it: from the given stretch, carry on in both
+  // directions, taking the straightest way on at each junction, across short gaps.
+  // Returns the ids of the stretches passed.
+  follow(fid: number, maxLen = 15000): Set<number> {
+    const start = this.edges.map((e, i) => (e.fid === fid ? i : -1)).filter((i) => i >= 0);
+    const used = new Set(start);
+    const seen = new Set<number>([fid]);
+    const count = new Map<number, number>();
+    for (const ei of start) for (const n of [this.edges[ei].a, this.edges[ei].b]) count.set(n, (count.get(n) || 0) + 1);
+    let total = start.reduce((s, ei) => s + this.edges[ei].len, 0);
+    for (const ei0 of start) for (const n0 of [this.edges[ei0].a, this.edges[ei0].b]) {
+      if (count.get(n0) !== 1) continue; // only the open ends of the tapped stretch
+      let n = n0, inc = ei0;
+      while (total < maxLen) {
+        const dirIn = heading(this.edges[inc], n, true);
+        let best = -1, bestAng = 40; // degrees: anything sharper is a turn onto another path
+        for (const ei of this.adj[n]) {
+          if (used.has(ei)) continue;
+          const e = this.edges[ei];
+          if (e.kind === "link" && e.len > 60) continue;
+          const ang = turn(dirIn, heading(e, n, false));
+          if (ang < bestAng) { bestAng = ang; best = ei; }
+        }
+        if (best < 0) break;
+        used.add(best);
+        const e = this.edges[best];
+        total += e.len;
+        if (e.fid >= 0) seen.add(e.fid);
+        n = e.a === n ? e.b : e.a;
+        inc = best;
+      }
+    }
+    return seen;
   }
 
   nearestNode(p: Position, maxM = 2000, ok: (n: number) => boolean = () => true): { n: number; d: number } | null {
@@ -250,6 +285,16 @@ export class SaltGraph {
     return { segments, coords, len, salted: salted / len, links, repeat: twice / len, bearing };
   }
 }
+
+// Direction of an edge at node n, in degrees: arriving at n (inbound) or leaving n, measured over ~20 m
+function heading(e: Edge, n: number, inbound: boolean): number {
+  const c = e.a === n ? e.coords : [...e.coords].reverse(); // c[0] is at n
+  let k = 1;
+  while (k < c.length - 1 && dist(c[0], c[k]) < 20) k++;
+  const [from, to] = inbound ? [c[k], c[0]] : [c[0], c[k]];
+  return (Math.atan2((to[0] - from[0]) * KX, (to[1] - from[1]) * KY) * 180) / Math.PI;
+}
+function turn(a: number, b: number) { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; }
 
 export function toGpx(loop: Loop, name: string): string {
   const pts = loop.coords.map((c) => `<trkpt lat="${c[1].toFixed(6)}" lon="${c[0].toFixed(6)}"/>`).join("");
