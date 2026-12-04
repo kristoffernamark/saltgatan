@@ -3,13 +3,17 @@ import type { Feature, FeatureCollection, LineString, Position } from "geojson";
 import { style, labelLayers, C } from "./style";
 import { addBadgeImages } from "./badges";
 import { SaltIndex } from "../lib/geo";
+import { StrakIndex } from "../lib/strak";
 
 export type Cat = "both" | "walk" | "bike";
 export type SaltProps = { cat: Cat; prio: number; area: string; len: number };
 export type SaltData = FeatureCollection<LineString, SaltProps> & { metadata?: { fetchedAt?: string; km?: Record<Cat, number> } };
 
+// A whole salted path (stråk): the stretches you'd follow from the tapped one, plus any alongside
+export type StreetGroup = { name: string | null; features: Feature<LineString, SaltProps>[]; byCat: Record<Cat, number>; total: number };
+
 export type Picked =
-  | { kind: "salt"; name: string | null; props: SaltProps; feature: Feature<LineString, SaltProps> }
+  | { kind: "salt"; name: string | null; props: SaltProps; feature: Feature<LineString, SaltProps>; street?: StreetGroup | null }
   | { kind: "street"; name: string; no?: string; nearest: { d: number; at: Position; feature: Feature<LineString, SaltProps> } | null; geometry: Feature["geometry"] };
 
 const CATS: Cat[] = ["both", "walk", "bike"];
@@ -23,10 +27,14 @@ const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matche
 export class MapController {
   map: MLMap;
   index: SaltIndex<SaltProps> | null = null;
+  private strak: StrakIndex | null = null;
   data: SaltData | null = null;
   private focus: Cat | null = null;
   private cold = false;
   private sweep = reduceMotion() ? 1 : 0;
+  private routeOn = false;
+  private streetIds = new Set<number>();
+  cardPadding: () => maplibregl.PaddingOptions = () => ({ top: 80, bottom: 80, left: 80, right: 80 });
   private ready: Promise<void>;
   onPick: (p: Picked | null) => void = () => {};
   onZoom: (z: number) => void = () => {};
@@ -62,12 +70,15 @@ export class MapController {
     const [data] = await Promise.all([fetch(url).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<SaltData>; }), this.ready]);
     this.data = data;
     this.index = new SaltIndex<SaltProps>(data);
+    this.strak = new StrakIndex(data.features);
     const m = this.map;
     addBadgeImages(m);
     m.addSource("salt", { type: "geojson", data, lineMetrics: true });
     m.addSource("sel", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     m.addSource("me", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     const line = { "line-cap": "round", "line-join": "round" } as const;
+    m.addSource("street", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    m.addLayer({ id: "street-glow", type: "line", source: "street", layout: line, paint: { "line-color": C.ink, "line-opacity": 0.16, "line-width": w(1, 10) } });
     m.addLayer({ id: "sel-glow", type: "line", source: "sel", layout: line, paint: { "line-color": C.ink, "line-opacity": 0.28, "line-width": w(1, 12) } });
     m.addLayer({ id: "salt-casing", type: "line", source: "salt", layout: line, paint: { "line-color": C.casing, "line-width": w(1, 3) } });
     m.addLayer({ id: "salt-walk", type: "line", source: "salt", filter: ["==", ["get", "cat"], "walk"], layout: line, paint: { "line-color": C.walk, "line-width": w(1) } });
@@ -86,6 +97,16 @@ export class MapController {
         paint: { "icon-opacity": 0 },
       });
     }
+    // A planned loop: its own salted stretches drawn bright over a dimmed network, unsalted links dashed
+    m.addSource("route", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    const isK = (k: string) => ["==", ["get", "kind"], k] as ExpressionSpecification;
+    m.addLayer({ id: "route-halo", type: "line", source: "route", layout: line, paint: { "line-color": C.ink, "line-opacity": 0.9, "line-width": w(1, 8) } });
+    m.addLayer({ id: "route-casing", type: "line", source: "route", layout: line, paint: { "line-color": C.casing, "line-width": w(1, 3) } });
+    m.addLayer({ id: "route-walk", type: "line", source: "route", filter: isK("walk"), layout: line, paint: { "line-color": C.walk, "line-width": w(1) } });
+    m.addLayer({ id: "route-bike", type: "line", source: "route", filter: isK("bike"), layout: line, paint: { "line-color": C.bike, "line-width": w(1) } });
+    m.addLayer({ id: "route-both-walk", type: "line", source: "route", filter: isK("both"), layout: line, paint: { "line-color": C.walk, "line-width": w(0.5, 0.4), "line-offset": w(-0.25) } });
+    m.addLayer({ id: "route-both-bike", type: "line", source: "route", filter: isK("both"), layout: line, paint: { "line-color": C.bike, "line-width": w(0.5, 0.4), "line-offset": w(0.25) } });
+    m.addLayer({ id: "route-link", type: "line", source: "route", filter: isK("link"), layout: { "line-cap": "butt", "line-join": "round" }, paint: { "line-color": C.ink, "line-width": w(0.6), "line-dasharray": [1.2, 1.2] } });
     // A marker for a searched address
     m.addSource("pin", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     m.addLayer({ id: "pin", type: "circle", source: "pin", paint: { "circle-radius": 7, "circle-color": "#f3f3ef", "circle-stroke-color": "#0b1015", "circle-stroke-width": 3 } });
@@ -118,14 +139,30 @@ export class MapController {
 
   private applyOpacity() {
     if (!this.map.getLayer("salt-casing")) return;
-    const base = this.cold ? 0.3 : 1;
+    const base = (this.cold ? 0.3 : 1) * (this.routeOn ? 0.28 : 1);
+    // With a street shown, the rest of the network steps back a little
+    const onStreet = (v: number): ExpressionSpecification | number =>
+      this.streetIds.size ? ["case", ["boolean", ["feature-state", "street"], false], v, v * 0.45] : v;
     for (const id of [...SALT_LAYERS, ...BADGES]) {
       const cat = layerCat[id];
       const dim = this.focus && cat && cat !== this.focus ? 0.12 : 1;
       const casingDim = id === "salt-casing" && this.focus ? 0.5 : 1;
-      if (id.startsWith("badge")) this.map.setPaintProperty(id, "icon-opacity", this.sweep < 1 ? 0 : base * dim);
-      else this.map.setPaintProperty(id, "line-opacity", base * dim * casingDim);
+      if (id.startsWith("badge")) this.map.setPaintProperty(id, "icon-opacity", this.sweep < 1 ? 0 : onStreet(base * dim));
+      else this.map.setPaintProperty(id, "line-opacity", onStreet(base * dim * casingDim));
     }
+  }
+
+  // Show a planned loop (segments with a kind), or clear it
+  setRoute(segments: { kind: string; coords: Position[] }[] | null, padding?: maplibregl.PaddingOptions) {
+    const src = this.map.getSource("route") as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    this.routeOn = !!segments;
+    src.setData({ type: "FeatureCollection", features: (segments || []).map((g) => ({ type: "Feature", properties: { kind: g.kind }, geometry: { type: "LineString", coordinates: g.coords } })) });
+    this.applyOpacity();
+    if (!segments?.length) return;
+    const b = new maplibregl.LngLatBounds();
+    for (const g of segments) for (const c of g.coords) b.extend(c as [number, number]);
+    this.map.fitBounds(b, { padding: padding ?? 60, maxZoom: 16, duration: reduceMotion() ? 0 : 700 });
   }
 
   setFocus(cat: Cat | null) { this.focus = cat; this.applyOpacity(); }
@@ -135,12 +172,24 @@ export class MapController {
     const m = this.map;
     const salt = m.queryRenderedFeatures(box(x, y, 10), { layers: m.getLayer("salt-casing") ? ["salt-casing"] : [] });
     const roads = m.queryRenderedFeatures(box(x, y, 14), { layers: m.getLayer("road-hit") ? ["road-hit"] : [] });
-    const roadName = nameOf(roads[0]);
+    const firstName = nameOf(roads[0]);
+    let roadName = firstName;
     if (salt.length && this.data) {
       const id = salt[0].id as number;
       const f = this.data.features.find((g) => g.id === id) || (salt[0] as unknown as Feature<LineString, SaltProps>);
+      // The street the stretch runs along, not one that merely crosses it
+      const near = m.queryRenderedFeatures(box(x, y, 24), { layers: m.getLayer("road-hit") ? ["road-hit"] : [] });
+      let best = 0;
+      for (const n of new Set(near.map(nameOf).filter(Boolean) as string[])) {
+        const a = along(f, cellsAlong(this.streetLines(n)));
+        if (a > best) { best = a; roadName = n; }
+      }
+      const name = best > 0.2 ? roadName : firstName;
+      const street = this.strakGroup(f, name);
+      this.setStreet(street);
       this.highlight(f.geometry);
-      this.onPick({ kind: "salt", name: roadName, props: f.properties, feature: f });
+      this.onPick({ kind: "salt", name, props: f.properties, feature: f, street });
+      if (street) this.frameStreet(street);
       return;
     }
     if (roads.length && roadName) {
@@ -150,8 +199,58 @@ export class MapController {
       this.onPick({ kind: "street", name: roadName, nearest, geometry: roads[0].geometry });
       return;
     }
+    this.setStreet(null);
     this.highlight(null);
     this.onPick(null);
+  }
+
+  // Base-map lines carrying this street name, in the tiles loaded right now
+  private streetLines(name: string): Position[][] {
+    const fs = this.map.querySourceFeatures("omt", {
+      sourceLayer: "transportation_name",
+      filter: ["any", ["==", ["get", "name:sv"], name], ["==", ["get", "name"], name]],
+    });
+    const out: Position[][] = [];
+    for (const f of fs) {
+      const g = f.geometry;
+      if (g.type === "LineString") out.push(g.coordinates);
+      else if (g.type === "MultiLineString") out.push(...g.coordinates);
+    }
+    return out;
+  }
+
+  // The stråk through the tapped stretch, plus stretches running right alongside it
+  private strakGroup(tapped: Feature<LineString, SaltProps>, name: string | null): StreetGroup | null {
+    if (!this.data || !this.strak) return null;
+    const byId = new Map(this.data.features.map((f) => [f.id as number, f]));
+    const ids = new Set(this.strak.follow(tapped.id as number));
+    const cells = cellsAlong([...ids].map((id) => byId.get(id)!.geometry.coordinates));
+    for (const f of this.data.features) if (!ids.has(f.id as number) && f.properties.len >= 80 && along(f, cells) >= 0.6) ids.add(f.id as number);
+    if (ids.size < 2) return null;
+    const features = [...ids].map((id) => byId.get(id)!);
+    const byCat: Record<Cat, number> = { both: 0, walk: 0, bike: 0 };
+    for (const f of features) byCat[f.properties.cat] += f.properties.len;
+    return { name, features, byCat, total: byCat.both + byCat.walk + byCat.bike };
+  }
+
+  // Ease out to show the whole stråk if it doesn't fit; never zoom in
+  private frameStreet(street: StreetGroup) {
+    const b = new maplibregl.LngLatBounds();
+    for (const f of street.features) for (const c of f.geometry.coordinates) b.extend(c as [number, number]);
+    const view = this.map.getBounds();
+    if (view.contains(b.getSouthWest()) && view.contains(b.getNorthEast())) return;
+    this.map.fitBounds(b, { padding: this.cardPadding(), maxZoom: this.map.getZoom(), duration: reduceMotion() ? 0 : 800 });
+  }
+
+  // Glow along a whole street (or clear it); the tapped part keeps its own stronger glow
+  setStreet(street: StreetGroup | null) {
+    const src = this.map.getSource("street") as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    for (const id of this.streetIds) this.map.setFeatureState({ source: "salt", id }, { street: false });
+    this.streetIds = new Set((street?.features ?? []).map((f) => f.id as number));
+    for (const id of this.streetIds) this.map.setFeatureState({ source: "salt", id }, { street: true });
+    src.setData({ type: "FeatureCollection", features: street ? street.features.map((f) => ({ type: "Feature", properties: {}, geometry: f.geometry })) : [] });
+    this.applyOpacity();
   }
 
   // After flying to a search result, open whatever is under the centre of the map
@@ -173,6 +272,7 @@ export class MapController {
     const src = this.map.getSource("sel") as maplibregl.GeoJSONSource | undefined;
     if (!src) return;
     src.setData({ type: "FeatureCollection", features: geom ? [{ type: "Feature", properties: {}, geometry: geom }] : [] });
+    if (!geom) this.setStreet(null);
     if (!geom || reduceMotion()) { this.map.setPaintProperty("sel-glow", "line-opacity", 0.28); return; }
     // a soft pulse along what you tapped
     const t0 = performance.now();
@@ -209,6 +309,36 @@ export class MapController {
 
   zoomBy(d: number) { this.map.easeTo({ zoom: this.map.getZoom() + d, duration: reduceMotion() ? 0 : 250 }); }
   destroy() { this.map.remove(); }
+}
+
+// Geometry helpers for matching salted stretches to a street: a coarse grid of cells near the street
+const KX = 111320 * Math.cos((59.33 * Math.PI) / 180), KY = 110540, CELL = 15, REACH = 2; // 2 cells ≈ 30 m
+function sample(line: Position[], step: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i < line.length; i++) {
+    const [x, y] = [line[i][0] * KX, line[i][1] * KY];
+    if (i === 0) { out.push([x, y]); continue; }
+    const [px, py] = [line[i - 1][0] * KX, line[i - 1][1] * KY];
+    const n = Math.max(1, Math.ceil(Math.hypot(x - px, y - py) / step));
+    for (let k = 1; k <= n; k++) out.push([px + ((x - px) * k) / n, py + ((y - py) * k) / n]);
+  }
+  return out;
+}
+function cellsAlong(lines: Position[][]): Set<string> {
+  const cells = new Set<string>();
+  for (const l of lines) for (const [x, y] of sample(l, 8)) {
+    const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
+    for (let i = -REACH; i <= REACH; i++) for (let j = -REACH; j <= REACH; j++) cells.add(cx + i + "," + (cy + j));
+  }
+  return cells;
+}
+// Share of a stretch that lies within reach of the street
+function along(f: Feature<LineString>, cells: Set<string>) {
+  if (!cells.size) return 0;
+  const pts = sample(f.geometry.coordinates, 10);
+  let n = 0;
+  for (const [x, y] of pts) if (cells.has(Math.floor(x / CELL) + "," + Math.floor(y / CELL))) n++;
+  return n / pts.length;
 }
 
 function box(x: number, y: number, r: number): [[number, number], [number, number]] { return [[x - r, y - r], [x + r, y + r]]; }
