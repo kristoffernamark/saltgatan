@@ -183,17 +183,6 @@ button.brand:hover{background:#ffffff}
 .lochelp .steps{margin:0;padding:0 8px 0 20px;list-style:decimal;display:grid;gap:6px;font-size:14px;line-height:1.45;color:var(--ink-2)}
 .lochelp .steps li::marker{color:var(--ink-3);font-weight:600}
 
-/* Loop planner */
-.routecard{gap:10px}
-.kms{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;padding-right:8px}
-.km{height:40px;border:1px solid var(--line-2);border-radius:4px;background:var(--surface-2);font:700 17px/1 var(--f-map);cursor:pointer;font-variant-numeric:tabular-nums}
-.km small{font-size:13px;font-weight:600;color:var(--ink-3)}
-.km[aria-pressed="true"]{box-shadow:inset 0 0 0 2px var(--focus);border-color:transparent}
-.km:hover{background:var(--line)}
-.rnav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-right:14px;min-height:44px}
-.rstep{display:flex;align-items:center;gap:2px;margin-left:-12px;font-size:14px;color:var(--ink-2)}
-.rnav .link{margin-left:auto}
-
 /* Whole-street card: the street's mix of path types */
 .mixbar{display:flex;width:54px;height:10px;border-radius:2px;overflow:hidden;box-shadow:0 0 0 1.5px #111;flex:none;margin-right:2px}
 .mixbar i{display:block;min-width:4px}
