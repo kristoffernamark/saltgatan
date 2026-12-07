@@ -183,6 +183,12 @@ button.brand:hover{background:#ffffff}
 .lochelp .steps{margin:0;padding:0 8px 0 20px;list-style:decimal;display:grid;gap:6px;font-size:14px;line-height:1.45;color:var(--ink-2)}
 .lochelp .steps li::marker{color:var(--ink-3);font-weight:600}
 
+/* Whole-street card: the street's mix of path types */
+.mixbar{display:flex;width:54px;height:10px;border-radius:2px;overflow:hidden;box-shadow:0 0 0 1.5px #111;flex:none;margin-right:2px}
+.mixbar i{display:block;min-width:4px}
+.mixbar .walk{background:var(--walk,#ffd23f)}
+.mixbar .bike{background:var(--bike,#3db8ff)}
+.mixbar .both{background:linear-gradient(var(--walk,#ffd23f) 50%,var(--bike,#3db8ff) 50%)}
 /* Critique fixes (Impeccable, Dec 2026) */
 /* The key's one line: what the lines are, the filter state, or the cold-day warning. Shown on phones too. */
 .khint.warn{color:var(--warn)}

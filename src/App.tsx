@@ -27,6 +27,10 @@ export default function App() {
   const [zoom, setZoom] = useState(13);
   const [toast, setToast] = useState<string | null>(null);
   const [locHelp, setLocHelp] = useState(false);
+  const [whole, setWhole] = useState(true); // street card: whole street or just the tapped part
+  const street = picked?.kind === "salt" ? picked.street ?? null : null;
+  useEffect(() => { setWhole(true); }, [picked?.kind === "salt" ? picked.feature.id : null]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { ctl.current?.setStreet(street && whole ? street : null); }, [street, whole]);
   const [locating, setLocating] = useState(false);
 
   // Map
@@ -35,6 +39,7 @@ export default function App() {
     ctl.current = c;
     if (new URLSearchParams(location.search).has("debug")) (window as unknown as { __map: unknown }).__map = c.map;
     c.onPick = (p) => { setPicked(p); if (p) setAbout(false); };
+    c.cardPadding = () => (isPhone() ? { top: 80, bottom: 260, left: 30, right: 70 } : { top: 90, bottom: 90, left: 380, right: 90 });
     c.onZoom = setZoom;
     c.load("/data/salt.geojson").then(setData).catch(() => setLoadError(true));
     return () => { c.destroy(); ctl.current = null; };
@@ -64,6 +69,7 @@ export default function App() {
     : lock ? `Visar bara ${({ both: "gång- och cykelbanor", walk: "gångbanor", bike: "cykelbanor" } as const)[lock]}. Tryck igen för alla.`
     : isPhone() ? "Sopsaltade stråk. Tryck på skylten för mer." : "Sopsaltade stråk. Tryck på en typ för att visa bara den.";
   const closeCard = () => { setPicked(null); setLocHelp(false); ctl.current?.highlight(null); ctl.current?.setPin(null); };
+
   const openAbout = (open: boolean) => { setAbout(open); if (open) closeCard(); setPopOpen(false); };
 
   // Location: when it's blocked, explain how to turn it on for this phone or browser
@@ -152,7 +158,7 @@ export default function App() {
         <p className={`khint${v?.cold ? " warn" : ""}`} aria-live="polite">{hint}</p>
       </nav>
 
-      {picked && <StreetCard p={picked} cold={!!v?.cold} onClose={closeCard} onNearest={showNearest} />}
+      {picked && <StreetCard p={picked} cold={!!v?.cold} onClose={closeCard} onNearest={showNearest} whole={whole} onWhole={setWhole} />}
       {locHelp && !picked && <LocationHelp onRetry={() => { setLocHelp(false); locate(); }} onClose={closeCard} />}
       {about && <About data={data} totalMil={totalMil} onClose={() => openAbout(false)} />}
 
@@ -312,7 +318,39 @@ function LocationHelp({ onRetry, onClose }: { onRetry: () => void; onClose: () =
   );
 }
 
-function StreetCard({ p, cold, onClose, onNearest }: { p: Picked; cold: boolean; onClose: () => void; onNearest: (p: Extract<Picked, { kind: "street" }>) => void }) {
+function MixBar({ byCat }: { byCat: Record<Cat, number> }) {
+  const total = byCat.both + byCat.walk + byCat.bike;
+  return (
+    <span className="mixbar" aria-hidden="true">
+      {(["both", "walk", "bike"] as const).filter((c) => byCat[c] > 0).map((c) => <i key={c} className={c} style={{ flexGrow: byCat[c] / total }} />)}
+    </span>
+  );
+}
+
+function mixText(byCat: Record<Cat, number>) {
+  const parts = (["both", "walk", "bike"] as const).filter((c) => byCat[c] >= 10).sort((a, b) => byCat[b] - byCat[a])
+    .map((c) => `${fmtDist(byCat[c])} ${CAT_NAME[c].toLowerCase()}`);
+  return parts.length > 1 ? parts.slice(0, -1).join(", ") + " och " + parts[parts.length - 1] : parts[0];
+}
+
+function StreetCard({ p, cold, onClose, onNearest, whole, onWhole }: { p: Picked; cold: boolean; onClose: () => void; onNearest: (p: Extract<Picked, { kind: "street" }>) => void; whole: boolean; onWhole: (w: boolean) => void }) {
+  if (p.kind === "salt" && p.street && whole) {
+    const s = p.street;
+    const [n, u] = fmtLenParts(s.total);
+    return (
+      <section className="sheet card plates" id="card" aria-live="polite" aria-labelledby="cardName">
+        <div className="card-head">
+          <Plate id="cardName" name={s.name || p.name || "Saltat stråk"} kv={<><MixBar byCat={s.byCat} /><span>Hela stråket</span></>} no={<>{n}<small> {u}</small></>} />
+          <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
+        </div>
+        <p className={`cstatus${cold ? " warn" : ""}`}>
+          {mixText(s.byCat)} saltas längs stråket.
+          {cold ? " Men det är för kallt för att saltet ska verka just nu." : ""}{" "}
+          <button className="link" type="button" onClick={() => onWhole(false)}>Visa bara den här delen</button>
+        </p>
+      </section>
+    );
+  }
   if (p.kind === "salt") {
     const [n, u] = fmtLenParts(p.props.len);
     return (
@@ -324,6 +362,7 @@ function StreetCard({ p, cold, onClose, onNearest }: { p: Picked; cold: boolean;
         <p className={`cstatus${cold ? " warn" : ""}`}>
           {cold ? "Saltas av staden, men det är för kallt för att saltet ska verka just nu." : "Saltas av staden."}
           {p.props.prio ? " Del av det prioriterade cykelnätet." : ""}
+          {p.street ? <>{" "}<button className="link" type="button" onClick={() => onWhole(true)}>Visa hela stråket</button></> : null}
         </p>
         {/* What a runner may do here (Transportstyrelsen: walkway first; a cycle path only where there is none) */}
         {p.props.cat !== "walk" && (
