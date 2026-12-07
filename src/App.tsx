@@ -39,6 +39,7 @@ export default function App() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const planRef = useRef<Plan | null>(null); planRef.current = plan;
   const graph = useRef<SaltGraph | null>(null);
+  const [locating, setLocating] = useState(false);
 
   // Map
   useEffect(() => {
@@ -70,6 +71,11 @@ export default function App() {
   }, [data]);
 
   const flash = useCallback((msg: string) => { setToast(msg); setTimeout(() => setToast(null), 3500); }, []);
+  // The key's one line: the cold-day warning wins, then the filter state, then what the lines are
+  const hint = v?.cold
+    ? "För kallt för salt i dag. Även saltade stråk kan vara hala."
+    : lock ? `Visar bara ${({ both: "gång- och cykelbanor", walk: "gångbanor", bike: "cykelbanor" } as const)[lock]}. Tryck igen för alla.`
+    : isPhone() ? "Sopsaltade stråk. Tryck på skylten för mer." : "Sopsaltade stråk. Tryck på en typ för att visa bara den.";
   const closeCard = () => { setPicked(null); setLocHelp(false); setHere(null); ctl.current?.highlight(null); ctl.current?.setPin(null); };
 
   // Loop planning
@@ -96,13 +102,16 @@ export default function App() {
       const st = await navigator.permissions?.query({ name: "geolocation" });
       if (st?.state === "denied") { blocked(); return; }
     } catch { /* not supported: just ask */ }
+    setLocating(true); setToast("Söker din position…");
+    const done = () => { setLocating(false); setToast(null); };
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        done();
         const at: Position = [pos.coords.longitude, pos.coords.latitude];
         setLocHelp(false); ctl.current?.setMe(at[0], at[1]); ctl.current?.flyTo(at[0], at[1], 15.5);
         if (!planRef.current) { setPicked(null); setAbout(false); ctl.current?.highlight(null); setHere(at); }
       },
-      (err) => err.code === err.PERMISSION_DENIED ? blocked() : flash("Hittade inte din position just nu. Försök igen."),
+      (err) => { done(); if (err.code === err.PERMISSION_DENIED) blocked(); else flash("Hittade inte din position just nu. Försök igen."); },
       { enableHighAccuracy: true, timeout: 10_000 },
     );
   };
@@ -173,7 +182,7 @@ export default function App() {
             </button>
           ))}
         </div>
-        <p className="khint">{lock ? `Visar bara ${CAT_NAME[lock].toLowerCase()}. Tryck igen för alla.` : "Tryck på en typ för att visa bara den."}</p>
+        <p className={`khint${v?.cold ? " warn" : ""}`} aria-live="polite">{hint}</p>
       </nav>
 
       {picked && !plan && <StreetCard p={picked} cold={!!v?.cold} onClose={closeCard} onNearest={showNearest} whole={whole} onWhole={setWhole}
@@ -188,15 +197,15 @@ export default function App() {
 
       <div className="controls" id="controls" ref={ctrlRef}>
         <div className="grp">
-          <button className="icon-btn" type="button" aria-label="Zooma in" onClick={() => ctl.current?.zoomBy(1)}>{Icon.plus}</button>
-          <button className="icon-btn" type="button" aria-label="Zooma ut" onClick={() => ctl.current?.zoomBy(-1)}>{Icon.minus}</button>
-          <button className="icon-btn" type="button" aria-label="Visa var jag är" onClick={locate}>{Icon.locate}</button>
+          <button className="icon-btn zoom" type="button" aria-label="Zooma in" onClick={() => ctl.current?.zoomBy(1)}>{Icon.plus}</button>
+          <button className="icon-btn zoom" type="button" aria-label="Zooma ut" onClick={() => ctl.current?.zoomBy(-1)}>{Icon.minus}</button>
+          <button className={`icon-btn${locating ? " busy" : ""}`} type="button" aria-label="Visa var jag är" aria-busy={locating} onClick={locate}>{Icon.locate}</button>
         </div>
       </div>
 
       {totalMil && <p className={`sheet zoomnote${zoom < 10.8 ? " on" : ""}`} aria-hidden={zoom >= 10.8}>Stockholm saltar <b>{totalMil} mil</b> gång- och cykelbanor i vinter.</p>}
       <p className="credit" id="credit">
-        <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · Stockholms stad · SMHI
+        © <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>
       </p>
       {toast && <p className="sheet toast" role="status">{toast}</p>}
     </div>
@@ -215,6 +224,7 @@ function SearchBar(props: {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const v = weather ? verdict(weather.t) : null;
+  const [recent, setRecent] = useState<Hit[]>(loadRecent);
 
   useEffect(() => {
     const term = q.trim();
@@ -232,40 +242,50 @@ function SearchBar(props: {
     return () => document.removeEventListener("pointerdown", onDown);
   }, [setPopOpen]);
 
-  const choose = (h: Hit) => { setQ(h.name); setOpen(false); (document.activeElement as HTMLElement)?.blur(); props.onChoose(h); };
-  const showList = open && hits !== null;
+  const choose = (h: Hit) => {
+    setQ(h.name); setOpen(false); (document.activeElement as HTMLElement)?.blur();
+    const next = [h, ...recent.filter((r) => r.name !== h.name)].slice(0, 3);
+    setRecent(next); saveRecent(next);
+    props.onChoose(h);
+  };
+  // With an empty box, offer the last few places searched (a runner usually starts from the same door)
+  const showRecent = open && q.trim().length < 2 && recent.length > 0;
+  const list = showRecent ? recent : hits;
+  const showList = open && list !== null;
 
   return (
     <div className="sheet search" role="search" ref={wrap}>
       <button className="brand" type="button" aria-expanded={props.about} aria-controls="about" aria-label="Saltgatan. Om tjänsten" onClick={props.onBrand}>Saltgatan</button>
       {Icon.search}
-      <input id="q" type="text" placeholder="Sök gata" autoComplete="off" spellCheck={false} role="combobox"
-        aria-expanded={showList} aria-controls="results" aria-autocomplete="list" aria-label="Sök gata"
-        aria-activedescendant={showList && hits?.length ? `opt-${active}` : undefined}
+      <input id="q" type="text" placeholder={isPhone() ? "Sök adress" : "Sök gata eller adress"} autoComplete="off" spellCheck={false} role="combobox"
+        aria-expanded={showList} aria-controls="results" aria-autocomplete="list" aria-label="Sök gata eller adress"
+        aria-activedescendant={showList && list?.length ? `opt-${active}` : undefined}
         value={q} onChange={(e) => { setQ(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)}
         onKeyDown={(e) => {
-          if (!hits?.length) return;
-          if (e.key === "ArrowDown") { e.preventDefault(); setActive((active + 1) % hits.length); }
-          else if (e.key === "ArrowUp") { e.preventDefault(); setActive((active - 1 + hits.length) % hits.length); }
-          else if (e.key === "Enter") { e.preventDefault(); choose(hits[active]); }
+          if (!list?.length) return;
+          if (e.key === "ArrowDown") { e.preventDefault(); setActive((active + 1) % list.length); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); setActive((active - 1 + list.length) % list.length); }
+          else if (e.key === "Enter") { e.preventDefault(); choose(list[Math.min(active, list.length - 1)]); }
           else if (e.key === "Escape") setOpen(false);
         }} />
       {weather && v && (
         <button className={`tchip${v.cold ? " cold" : ""}`} type="button" aria-expanded={popOpen} aria-controls="tpop"
           aria-label={`${fmtTemp(weather.t)}C, ${v.short}. Visa förklaring.`} onClick={() => setPopOpen(!popOpen)}>
-          <span>{fmtTemp(weather.t)}</span><span className="v">{v.short}</span>
+          <span>{fmtTemp(weather.t)}</span><span className="v">{v.short}</span><span className="vs">{v.cold ? "För kallt" : weather.t >= 3 ? "Ingen is" : "Saltet verkar"}</span>
         </button>
       )}
       {showList && (
         <ul id="results" role="listbox">
-          {hits!.length ? hits!.map((h, i) => {
-            const n = props.nearestOf(h.lng, h.lat), d = n ? n.d : null;
+          {list!.length ? list!.map((h, i) => {
+            // An address is one point, so its distance to salt means something. A street is long and can be
+            // partly salted, so it gets no verdict here; its card judges it along its length.
+            const n = h.housenumber ? props.nearestOf(h.lng, h.lat) : null, d = n ? n.d : null;
             const salted = !!n && n.d < 25;
             return (
               <li key={h.name + h.area + i} id={`opt-${i}`} role="option" aria-selected={i === active}
                 onPointerDown={(e) => { e.preventDefault(); choose(h); }}>
-                {salted ? <Svg html={badgeSvg(n!.cat, 20)} /> : <svg width="20" height="20" aria-hidden="true"><circle cx="10" cy="10" r="4" fill="var(--line-2)" /></svg>}
-                <span className="r-name">{h.name}{!salted && <small>{d !== null ? `Närmaste saltade stråk ${fmtDist(d)} bort` : h.area}</small>}</span>
+                {salted ? <Svg html={badgeSvg(n!.cat, 20)} /> : showRecent ? Icon.recent : <svg width="20" height="20" aria-hidden="true"><circle cx="10" cy="10" r="4" fill="var(--line-2)" /></svg>}
+                <span className="r-name">{h.name}{!salted && d !== null && <small>Närmaste saltade stråk {fmtDist(d)} bort</small>}</span>
                 <span className="r-tag">{salted ? "Saltad" : h.area}</span>
               </li>
             );
@@ -289,6 +309,11 @@ function SearchBar(props: {
     </div>
   );
 }
+
+// The last few searched places, kept only in this browser
+const RECENT_KEY = "saltgatan:recent";
+function loadRecent(): Hit[] { try { const v = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]"); return Array.isArray(v) ? v.slice(0, 3) : []; } catch { return []; } }
+function saveRecent(h: Hit[]) { try { localStorage.setItem(RECENT_KEY, JSON.stringify(h)); } catch { /* storage blocked: fine */ } }
 
 // How to allow location, for the browser this is running in
 function locationSteps(): string[] {
@@ -432,6 +457,30 @@ function StreetCard({ p, cold, onClose, onNearest, onLoop, whole, onWhole }: { p
           {p.props.prio ? " Del av det prioriterade cykelnätet." : ""}
           {p.street ? <>{" "}<button className="link" type="button" onClick={() => onWhole(true)}>Visa hela stråket</button></> : null}
         </p>
+        {/* What a runner may do here (Transportstyrelsen: walkway first; a cycle path only where there is none) */}
+        {p.props.cat !== "walk" && (
+          <p className="cstatus">
+            {p.props.cat === "bike"
+              ? "Som löpare håller du dig på gångbanan bredvid om det finns en. Annars får du använda cykelbanan."
+              : "Som löpare håller du till vänster i din riktning."}
+          </p>
+        )}
+      </section>
+    );
+  }
+  // A whole street, judged along its length on the loaded map
+  if (!p.no && p.share != null && p.share >= 0.15) {
+    const all = p.share >= 0.85;
+    return (
+      <section className="sheet card plates" id="card" aria-live="polite" aria-labelledby="cardName">
+        <div className="card-head">
+          <Plate id="cardName" name={p.name} kv={<span>{all ? "Saltad" : "Delvis saltad"}</span>} />
+          <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>
+        </div>
+        <p className={`cstatus${cold ? " warn" : ""}`}>
+          {all ? "Det går ett saltat stråk längs gatan här." : `Ungefär ${Math.round(p.share * 10) * 10} % av gatan här har ett saltat stråk. Resten kan vara isigt.`}
+          {cold ? " Men det är för kallt för att saltet ska verka just nu." : ""}
+        </p>
       </section>
     );
   }
@@ -476,7 +525,7 @@ function About({ data, totalMil, onClose }: { data: SaltData | null; totalMil: n
   }, [onClose]);
   const km = data?.metadata?.km;
   return (
-    <section className="sheet about plates" id="about" role="dialog" aria-labelledby="aboutTitle" ref={sheet}>
+    <section className="sheet about plates" id="about" role="region" aria-labelledby="aboutTitle" ref={sheet}>
       <div className="about-head" ref={head}>
         <Plate id="aboutTitle" name="Saltgatan" kv={<span>kv. Om tjänsten</span>} no={new Date().getFullYear()} />
         <button className="icon-btn" type="button" aria-label="Stäng" onClick={onClose}>{Icon.close}</button>

@@ -14,7 +14,7 @@ export type StreetGroup = { name: string | null; features: Feature<LineString, S
 
 export type Picked =
   | { kind: "salt"; name: string | null; props: SaltProps; feature: Feature<LineString, SaltProps>; street?: StreetGroup | null }
-  | { kind: "street"; name: string; no?: string; nearest: { d: number; at: Position; feature: Feature<LineString, SaltProps> } | null; geometry: Feature["geometry"] };
+  | { kind: "street"; name: string; no?: string; nearest: { d: number; at: Position; feature: Feature<LineString, SaltProps> } | null; geometry: Feature["geometry"]; share?: number | null };
 
 const CATS: Cat[] = ["both", "walk", "bike"];
 const SALT_LAYERS = ["salt-casing", "salt-walk", "salt-bike", "salt-both-walk", "salt-both-bike"] as const;
@@ -196,7 +196,7 @@ export class MapController {
       const at = m.unproject([x, y]);
       const nearest = this.index?.nearest(at.lng, at.lat) ?? null;
       this.highlight(roads[0].geometry);
-      this.onPick({ kind: "street", name: roadName, nearest, geometry: roads[0].geometry });
+      this.onPick({ kind: "street", name: roadName, nearest, geometry: roads[0].geometry, share: this.saltShare(roadName) });
       return;
     }
     this.setStreet(null);
@@ -264,8 +264,29 @@ export class MapController {
     if (!picked) {
       const at = this.map.getCenter();
       const nearest = this.index?.nearest(at.lng, at.lat) ?? null;
-      this.onPick({ kind: "street", name: fallbackName, nearest, geometry: { type: "Point", coordinates: [at.lng, at.lat] } });
+      this.onPick({ kind: "street", name: fallbackName, nearest, geometry: { type: "Point", coordinates: [at.lng, at.lat] }, share: this.saltShare(fallbackName) });
     }
+  }
+
+  // How much of a named street, as far as the loaded map shows it, has a salted path alongside (0–1).
+  // null when the street isn't in the loaded map. Judged along the street, not from one point.
+  saltShare(name: string): number | null {
+    if (!this.index) return null;
+    const fs = this.map.querySourceFeatures("omt", {
+      sourceLayer: "transportation_name",
+      filter: ["any", ["==", ["get", "name:sv"], name], ["==", ["get", "name"], name]],
+    });
+    let n = 0, salted = 0;
+    for (const f of fs) {
+      const g = f.geometry;
+      const lines = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+      for (const l of lines) for (const p of every(l, 20)) {
+        n++;
+        const near = this.index.nearest(p[0], p[1], 60);
+        if (near && near.d <= 25) salted++;
+      }
+    }
+    return n >= 3 ? salted / n : null;
   }
 
   highlight(geom: Feature["geometry"] | null) {
@@ -339,6 +360,16 @@ function along(f: Feature<LineString>, cells: Set<string>) {
   let n = 0;
   for (const [x, y] of pts) if (cells.has(Math.floor(x / CELL) + "," + Math.floor(y / CELL))) n++;
   return n / pts.length;
+}
+// Points about every `m` metres along a line
+function every(line: Position[], m: number): Position[] {
+  const kx = 111320 * Math.cos((59.33 * Math.PI) / 180), ky = 110540, out: Position[] = [];
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    const n = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * kx, (b[1] - a[1]) * ky) / m));
+    for (let k = i === 1 ? 0 : 1; k <= n; k++) out.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]);
+  }
+  return out;
 }
 
 function box(x: number, y: number, r: number): [[number, number], [number, number]] { return [[x - r, y - r], [x + r, y + r]]; }
